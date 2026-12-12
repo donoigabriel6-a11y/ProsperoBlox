@@ -495,7 +495,7 @@ static float axis(uint8_t v) {
 
 static int pad = -1;
 static uint32_t pad_prev;
-static uint8_t prev_axes[6];
+static uint8_t prev_axes[8];
 
 static int rumble_ok;        // the pad's vibration mode set (the calls have code on this console)
 static double rumble_until; // when the rumble stops (0: still)
@@ -702,10 +702,15 @@ static void pad_poll(input_sink sink) {
     }
     pad_prev = buttons;
 
-    uint8_t now[6] = { 128, 128, 128, 128, 0, 0 };
+    uint8_t now[8] = { 128, 128, 128, 128, 0, 0, 1, 1 };
     if (live) {
         now[0] = p->lx; now[1] = p->ly; now[2] = p->rx;
         now[3] = p->ry; now[4] = p->l2; now[5] = p->r2;
+        // the D-pad is also the hat (AXIS_HAT_X / AXIS_HAT_Y, -1..1; Y is -1 pointing up):
+        // Android gamepads and the DualSense on a phone send it that way, and Roblox's
+        // gamepad input reads the hat for menus (keycodes 19-22 alone left the D-pad dead there).
+        now[6] = (uint8_t)(((buttons & 0x20) ? 1 : (buttons & 0x80) ? -1 : 0) + 1);
+        now[7] = (uint8_t)(((buttons & 0x40) ? 1 : (buttons & 0x10) ? -1 : 0) + 1);
     }
     if (memcmp(now, prev_axes, sizeof(now)) != 0) {
         memcpy(prev_axes, now, sizeof(now));
@@ -719,6 +724,8 @@ static void pad_poll(input_sink sink) {
         e.axes[14] = axis(now[3]);    // AXIS_RZ
         e.axes[17] = now[4] / 255.0f; // AXIS_LTRIGGER
         e.axes[18] = now[5] / 255.0f; // AXIS_RTRIGGER
+        e.axes[15] = (float)((int)now[6] - 1); // AXIS_HAT_X
+        e.axes[16] = (float)((int)now[7] - 1); // AXIS_HAT_Y (-1 up)
         e.axes[23] = e.axes[17];      // AXIS_BRAKE
         e.axes[22] = e.axes[18];      // AXIS_GAS
         sink(&e);
