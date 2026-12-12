@@ -1021,12 +1021,12 @@ static char *rbx_setting_set(char *json, const char *key, const char *value) {
         if (*v == '"') { // a string value: put ours in its place
             char *end = strchr(v + 1, '"');
             if (!end) return json;
-            const size_t head = (size_t)(v + 1 - json), tail = strlen(end + 1), n = strlen(value);
+            const size_t head = (size_t)(v + 1 - json), tail = strlen(end), n = strlen(value);
             char *out = malloc(head + n + tail + 1);
             if (!out) return json;
             memcpy(out, json, head);
             memcpy(out + head, value, n);
-            memcpy(out + head + n, end + 1, tail + 1);
+            memcpy(out + head + n, end, tail + 1);
             free(json);
             return out;
         }
