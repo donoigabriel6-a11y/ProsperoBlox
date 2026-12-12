@@ -251,9 +251,6 @@ static int mc_scope(const char *disk) { // 1: cache/wob (as before), 2: a downlo
     if (rbx < 0) rbx = droid_game_in("com.roblox.") != 0;
     if (!rbx) return 0;
     if (strstr(disk, "/cache/http-wob/")) return 2;
-    // Roblox's HTTP cache (cache/http/RBX<hex>): a 178 ms write measured; written in place and put
-    // on the disk behind the game (scope 3), read from memory meanwhile
-    if (strstr(disk, "/cache/http/")) return 3;
     const char *b = strrchr(disk, '/');
     if (b && strstr(disk, "/cache/rbx-storage/") && !strncmp(b + 1, "tmp-", 4)) return 2;
     // its settings: GlobalBasicSettings_13.xml is written as <name>.RBX<hex>.tmp and renamed (952 ms,
@@ -350,14 +347,13 @@ static void *mc_writer(void *arg) {
         pthread_mutex_lock(&mc_lock);
         if (m->used && m->gen == gen && m->pending) {
             if (ok) {
-                // a file written in place (appStorage.json) stays in memory, now evictable: its
-                // disk copy is there, and its next read does not go back to the slow disk. The
-                // HTTP cache's files are written once (the 178 ms was the write, now in memory):
-                // they go back to the disk after this, so a long session does not fill the RAM.
+                // a file written in place (appStorage.json) stays in memory: its disk copy is
+                // there, and its next read does not go back to the slow disk. The HTTP cache's
+                // files are written once and are left to the disk (its 178 ms write is not worth
+                // a memory copy of every response).
                 const size_t nl = strlen(m->name);
                 if (nl > 16 && !strcmp(m->name + nl - 16, "/appStorage.json")) {
                     m->pending = 0;
-                    m->keep = 0;
                     m->gen++;
                     m->last = ++mc_clock;
                 } else {
