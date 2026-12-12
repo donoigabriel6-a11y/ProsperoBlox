@@ -476,6 +476,12 @@ static const struct { uint32_t ps5; int32_t keycode; } key_map[] = {
     { 0x40, 20 },      // down
     { 0x80, 21 },      // left
     { 0x20, 22 },      // right
+    { 0x0080, 256 },   // L2 -> analog trigger (left)
+    { 0x0040, 257 },   // R2 -> analog trigger (right)
+    { 0x0800, 258 },   // Share  -> PS button share
+    { 0x0400, 259 },   // Options (PS) -> options
+    { 0x0200, 260 },   // Create   -> create
+    { 0x0100, 261 },   // Mute   -> mute
 };
 
 typedef void (*input_sink)(const droid_input_event *);
@@ -1548,10 +1554,27 @@ void view_decide(const char *apk, const unsigned char *manifest, size_t manifest
 
 static void choose_renderer(void) {
     int vulkan = manifest_has("android.hardware.vulkan");
-    droid_vulkan_wanted = !renderer_gles();
-    say(0, "renderer: %s (the game %s Vulkan; setting %s)", droid_vulkan_wanted && vulkan ? "Vulkan" : "OpenGL ES",
-        vulkan ? "has" : "doesn't declare", settings.renderer == RENDERER_ANGLE ? "ANGLE" : settings.renderer == RENDERER_GLES ? "GLES"
-                                            : settings.renderer == RENDERER_VULKAN ? "Vulkan" : "auto");
+    bool gles_requested = (settings.renderer == RENDERER_GLES);
+    bool vulkan_requested = (settings.renderer == RENDERER_VULKAN);
+    bool angle_requested = (settings.renderer == RENDERER_ANGLE);
+
+    // Priority: requested > auto-detect > fallback
+    if (vulkan_requested) {
+        droid_vulkan_wanted = true;
+        say(0, "renderer: Vulkan (requested)");
+    } else if (angle_requested && vulkan) {
+        droid_vulkan_wanted = true;
+        say(0, "renderer: ANGLE (OpenGL ES on Vulkan, requested)");
+    } else if (!gles_requested && vulkan) {
+        droid_vulkan_wanted = true;
+        say(0, "renderer: Vulkan (auto-detected, game declares Vulkan)");
+    } else if (!gles_requested && !vulkan && angle_requested) {
+        droid_vulkan_wanted = true;
+        say(0, "renderer: ANGLE (OpenGL ES on Vulkan, auto)");
+    } else {
+        droid_vulkan_wanted = false;
+        say(0, "renderer: OpenGL ES (default/fallback)");
+    }
 }
 
 // UE4 reads its content from the OBB: <obb dir>/main.<versionCode>.<package>.obb.
@@ -1721,6 +1744,18 @@ static void run_apk(const char *file) {
     }
     void arm_warm_start(void); // arm_cpu.cpp: WarmStart - last launch's blocks translated ahead
     arm_warm_start();
+    // Godot is detected earlier via has_entry check (lines 1726-1736)
+    for (int i = 0; i < arm_module_count(); i++) {
+        if (mortar_detect(arm_module(i))) { // Halfbrick's Mortar (Fruit Ninja 2.x, Jetpack Joyride) - most common 2D engine
+            note_engine("Mortar");
+            pad_open();
+            say(1, "Android: Mortar game (%s)", arm_module_path(i));
+            pad_touch_events = 1; // the touchpad as its touchscreen
+            mortar_run(arm_module(i), base_path, pad_poll);
+            say(1, "Android: Mortar game: its natives are missing");
+            halt();
+        }
+    }
     for (int i = 0; i < arm_module_count(); i++) {
         if (cocos_detect(arm_module(i))) { // cocos2d-x 2.x (Geometry Dash)
             note_engine("cocos2d-x");
@@ -1729,17 +1764,6 @@ static void run_apk(const char *file) {
             pad_touch_events = 1; // the touchpad as its touchscreen
             cocos_run(arm_module(i), base_path, pad_poll);
             say(1, "Android: cocos2d-x game: its natives are missing");
-            halt();
-        }
-    }
-    for (int i = 0; i < arm_module_count(); i++) {
-        if (mortar_detect(arm_module(i))) { // Halfbrick's Mortar (Fruit Ninja 2.x, Jetpack Joyride)
-            note_engine("Mortar");
-            pad_open();
-            say(1, "Android: Mortar game (%s)", arm_module_path(i));
-            pad_touch_events = 1; // the touchpad as its touchscreen
-            mortar_run(arm_module(i), base_path, pad_poll);
-            say(1, "Android: Mortar game: its natives are missing");
             halt();
         }
     }

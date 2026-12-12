@@ -1,77 +1,196 @@
-# Roblox para PS5 (homebrew)
+# Porting a game
 
-Ejecuta el cliente **Android** de Roblox en una PS5 con homebrew, con tu propia copia del juego (APK o
-XAPK). Esta app **no incluye Roblox**: tú pones el archivo.
+Hydroid runs a game's own 64-bit ARM code on the PS5 (dynarmic) and answers the Android calls
+it makes: the C library, OpenGL ES / Vulkan, audio, input, files, network, and the game's Java
+side (`src/java_layer.c`). A port is the game's app plus whatever that game needs that Hydroid
+doesn't answer yet.
 
-*English below.*
+## 1. Try it
 
-## Instalación
+1. Build the engine ([BUILD.md](BUILD.md)).
+2. Make a folder for the game in `games/`, as the others are:
+   - `game.json`: `name`, `package` (e.g. `com.imangi.templerun2`), `titleId` (`PPSA` + 5 digits,
+     not used by another app on your console), `label` (16 letters/digits), `testedVersion`
+   - `icon0.png` (the game's icon), `background.png` (any size, cut to 16:9)
+3. `python3 tools/make_app.py games/<name> --engine dist/PPSA00000`, copy the app to the console,
+   put the game's file in its `game` folder, start it.
+4. Read its `android.log` (or `tools/live_log.py` while it runs).
 
-1. Instala la app desde **Prospero Store** (o descomprime `PPSA26384.zip` en `/data/homebrew/` y
-   regístrala con ShadowMountPlus).
-2. Consigue el XAPK (o APK) de Roblox para Android, versión **arm64**.
-   Probado con **Roblox 2.748.1527**; las versiones más nuevas deberían funcionar, pero no están probadas.
-3. Copia el archivo a la consola, en **`/data/hydroid/games/`** (créala si no existe), por FTP o con tu
-   herramienta de archivos. El nombre del archivo da igual.
-4. Abre la app.
+Only 64-bit games run (`lib/arm64-v8a`). Supported engines: Unity (IL2SCC), Cocos2d-x,
+Halfbrick's Mortar, Godot, Unreal (GameActivity), NativeActivity / GameActivity games.
 
-Pon el juego en `/data/hydroid/games/` y no dentro de la carpeta de la app: Prospero Store reemplaza esa
-carpeta al actualizar la app y el archivo se perdería. Si hay varias versiones del archivo, se usa la
-más nueva.
+## 2. Reading the log
 
-## Tus datos
+| You see | Look at |
+|---|---|
+| `java: ... -> NOT FOUND`, `stub ... called` | a Java method the game calls that has no answer: add one in `src/java_layer.c` |
+| `missing import: <name> (ARM stub returns 0)` | a C function the game imports that has no answer: `src/arm_imports.c`, `src/libc_extra.c` |
+| a crash report (`arm: thread report`, a library + offset) | where the game stopped, and its last calls |
+| `unity: N fps, slowest frame ...` | frame times every 5 s; `hitch` reports show what every thread was doing |
 
-La sesión, los ajustes y la caché de Roblox se guardan en `/data/android-fast/games/`, fuera de la
-carpeta de la app, y se conservan al actualizarla. Para empezar de cero, borra esa carpeta.
+## 3. Fixes go per game
 
-## Rendimiento y límites conocidos
+A fix for one game can break another, so game-specific fixes are switched on by package name.
+Each list is a `#define ..._GAMES "com.a,com.b"` in the source (a name can be a prefix:
+`com.imangi.`), checked with `droid_game_in()`:
 
-- La primera vez que abres el juego tarda más: el código ARM se traduce para el procesador de la PS5, y
-  esa traducción se guarda para los siguientes arranques.
-- Los juegos ligeros van a 55-60 fps; los muy pesados pueden quedarse en 30.
-- Dos sonidos de la interfaz de Roblox no se cargan.
-- No es un cliente oficial. Usarlo puede ir contra las condiciones de uso de Roblox: tú decides si lo
-  usas con tu cuenta.
+| List | What it does |
+|---|---|
+| `FAST_JIT_GAMES`, `PARALLEL_WARM_GAMES` (`arm_cpu.cpp`) | faster ARM translation, translated ahead on more threads |
+| `ARM_MEMMOVE_GAMES` (`arm_imports.c`) | memmove as ARM code (games that call it millions of times) |
+| `PHONE_VIEW_GAMES` (`app_main.c`) | portrait games: a phone-shaped screen in the middle |
+| `PAD_FIRST_GAMES`, `PAD_FIRST_CURSOR_GAMES` (`unity_host.c`) | the game's own controller support, from the start |
+| `PAD_KEYBOARD_GAMES` / `PLAY_PC_GAMES` | games with keyboard controls (Google Play Games on PC builds): the pad as those keys |
+| `SWIPE_GAMES` (`unity_host.c`) | runners: the pad as swipes |
+| `CURSOR_ONLY_GAMES`, `CURSOR_RIGHT_GAMES` | the cursor (right stick, R2 taps) and the touchpad |
+| `MOTION_GAMES`, `TILT_LEVEL_GAMES` (`sensors.c`) | the DualSense's motion as the phone's tilt |
 
-## Cómo está hecho
+**Portrait games:** a game made only for an upright phone (its manifest's `screenOrientation`
+is portrait) goes in `PHONE_VIEW_GAMES`: it's told it has a 1080x1920 screen and is drawn in the
+middle of the TV. Don't force such a game wide: it has no layout for it, so its menus and
+buttons come out stretched, cut or in black boxes.
 
-La app es un motor que ejecuta juegos Android en la PS5 (Hydroid), configurado para Roblox. Código en
-`src/`; compilación en [BUILD.md](BUILD.md); para armar el zip de la app, `tools/make_release.sh`.
+The Java answers in `src/java_layer.c` are tables of `{ answer, class, package }`: an answer
+with a package is only for that game.
 
-Construido sobre [dynarmic](https://github.com/lioncash/dynarmic) (JIT de ARM) ·
-[FalsoJNI](https://github.com/v-atamanenko/FalsoJNI) (JNI) ·
-Mesa ([OpenGL](https://github.com/darkxex/ps5-opengl), [RADV Vulkan](https://github.com/mihawk-99/PS5_Vulkan)) ·
-[ANGLE](https://chromium.googlesource.com/angle/angle) · [astc-encoder](https://github.com/ARM-software/astc-encoder) ·
-[FFmpeg](https://ffmpeg.org) · [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) · [Boost](https://www.boost.org) ·
-[stb](https://github.com/nothings/stb) · [Android NDK](https://developer.android.com/ndk) ·
-el `libc.prx` generado de [ps5-native-app-boilerplate](https://github.com/blackbearreloaded/ps5-native-app-boilerplate) (GPL-3.0-or-later).
-Fuentes: [Outfit](https://github.com/Outfitio/Outfit-Fonts) y [Noto Sans CJK](https://github.com/notofonts/noto-cjk) (SIL OFL) ·
-íconos: [Hugeicons](https://hugeicons.com) (MIT) · certificados raíz de Mozilla, como los distribuye
-[curl](https://curl.se/docs/caextract.html) (MPL-2.0).
+## 4. Controls
 
-Roblox es una marca de Roblox Corporation. Este proyecto no está afiliado a Roblox ni a Sony, y no
-contiene archivos de Roblox ni de Sony.
+Look for the game's own controller support first: it covers the menus too.
 
-Licencia: GPL-3.0 ([LICENSE](LICENSE)).
+- **Unity:** search `assets/bin/Data/Managed/Metadata/global-metadata.dat` for `Gamepad`,
+  `InControl`, `Rewired`, `Controller`. Found: add the package to `PAD_FIRST_GAMES`.
+- **Keyboard controls for PC:** games checking `com.google.android.play.feature.HPE_EXPERIENCE`
+  turn them on for Google Play Games on PC: `PLAY_PC_GAMES` and `PAD_KEYBOARD_GAMES`.
+- **Touch only:** make a button layout with the Keymap Editor:
+  1. Put an empty file named `keyedit.txt` in the app's folder on the console.
+  2. In the game, hold **Options**: the Quick menu opens. Pick **Keymap Editor**.
+  3. L1 / R1 pick a DualSense button, the stick aims, ✕ places it on the game's button; the
+     joystick sizes with L2 / R2; □ removes; △ saves.
+  4. Copy the saved `data/games/<game>/touchmap.txt` from the console into `games/<name>/`,
+     delete `keyedit.txt`. `make_app.py` puts the layout in the app.
 
----
+Positions are in the game's 1920x1080 points, so a layout fits every TV.
 
-# Roblox for PS5 (homebrew)
+## 5. Debug tools
 
-Runs the **Android** Roblox client on a PS5 with homebrew, from your own copy of the game (APK or XAPK).
-Roblox is **not included**.
+Write tool names, one per line, in `tools.txt` in the game's folder on the console
+(`/data/homebrew/<title id>/data/games/<game>/tools.txt`) and start the game:
 
-1. Install the app from **Prospero Store** (or unzip `PPSA26384.zip` into `/data/homebrew/` and register
-   it with ShadowMountPlus).
-2. Get the **arm64** Roblox XAPK (or APK) for Android. Tested with **2.748.1527**.
-3. Copy it to **`/data/hydroid/games/`** on the console (any file name).
-4. Start the app.
+| Tool | Shows |
+|---|---|
+| `NetSpy` | every network call (lookups, connects, sends, receives) |
+| `ThreadScope` | what each thread does, every few seconds |
+| `ArmProf` | where the ARM code spends its time |
+| `CallDiff` | the host calls each frame, to compare two runs |
+| `JavaMap` | every Java class and method the game asks for |
+| `TexSpy` | texture formats and uploads |
+| `ShotBox` | screenshots into the game's folder |
+| `FlipMeter`, `FlipRate` | frame pacing |
 
-Keep the game file in `/data/hydroid/games/`, not in the app's folder: Prospero Store replaces that
-folder when it updates the app. Your sign-in, settings and cache live in `/data/android-fast/games/` and
-survive updates. First start is slower (ARM code is translated, then cached). Light games run at
-55-60 fps, very heavy ones may stay at 30. This is not an official client; using it may break Roblox's
-terms of use.
+`xtool.txt` in the game's folder traces functions of the game's own code by library + offset
+(arguments and results in the log); see `src/arm_trace.c`.
 
-Roblox is a trademark of Roblox Corporation. This project is not affiliated with Roblox or Sony and
-contains no Roblox or Sony files. License: GPL-3.0.
+## 6. Adding an engine
+
+Each engine Hydroid knows has a small "host" in `src/`: it plays the part of the engine's Java
+side (Android's Activity, its GL thread and its input) and calls the engine's native functions in
+the order the engine's own Java would.
+
+| Engine | Host |
+|---|---|
+| Unity | `unity_host.c` |
+| Cocos2d-x | `cocos_host.c` |
+| Halfbrick's Mortar | `mortar_host.c` |
+| Godot | `godot_host.c` |
+| Unreal / GameActivity | `gameactivity_host.c` |
+| NativeActivity | `native_activity.c` |
+| Rockstar (RenderWare, its oswrapper Android ports) | `gtasa_host.c` |
+
+A new one is two functions, as the others have:
+
+```c
+// a library of the game is this engine: one of its own natives is there
+int myengine_detect(so_module *mod) { return so_sym(mod, "Java_com_example_engine_Native_init") != NULL; }
+
+// the engine's Java side: its init calls, then its frame call in a loop; poll() hands over
+// the DualSense's input each frame. Never returns.
+void myengine_run(so_module *mod, const char *apk_path, myengine_poll_fn poll);
+```
+
+1. Read the engine's Java (decompile the game's APK, e.g. with jadx): which `native` methods its
+   Activity / view / renderer call, in what order, with what arguments.
+2. Write `src/myengine_host.c` and `.h`: `godot_host.c` (the smallest) and `mortar_host.c` are good
+   ones to copy from. Java calls the engine makes back are answered in `src/java_layer.c`.
+3. Add its detect / run to `run_apk` in `src/app_main.c`, next to the others.
+4. Add `myengine_host` to the file list in `title/build-title.sh`.
+
+The log says which host started (`Android: <engine> game (...)`), or that none matched the game.
+
+## Building Hydroid
+
+Hydroid builds on Linux (Ubuntu 24.04, or WSL2 on Windows). The result is one PS5 app,
+`dist/PPSA00000`: the engine. Each game app is a copy of it with the game's name, icon and
+settings (see [PORTING.md](PORTING.md)).
+
+### 1. What you need
+
+| | Where | Set with |
+|---|---|---|
+| clang 18, cmake, ninja, python3, git, curl | `sudo apt install clang-18 lld-18 llvm-18 cmake ninja-build python3 python3-pip git curl` | |
+| Pillow, etcpak | `pip install pillow etcpak` | |
+| Android NDK r27c | [developer.android.com/ndk](https://developer.android.com/ndk/downloads) | `ANDROID_NDK` |
+| PS5_Vulkan (its toolchain, payload SDK, signing tool and runtime) | [Mihawk-99/PS5_Vulkan](https://github.com/Mihawk-99/PS5_Vulkan), built as its README says | `PS5_VULKAN` |
+| ps5-opengl SDK 1.0.0 | [ps5-opengl](https://github.com/darkxex/ps5-opengl) release | `PS5_OPENGL_PREFIX` (its `sdk` folder) |
+| FFmpeg, built for the PS5 as static libraries | your own PS5 build of FFmpeg (`lib/` and `include/`) | `FFMPEG_PREFIX` |
+| dynarmic source | [dynarmic](https://github.com/lioncash/dynarmic) | `DYNARMIC_SRC` |
+| astc-encoder 4.8.0 source | [ARM-software/astc-encoder](https://github.com/ARM-software/astc-encoder) (tag 4.8.0) | `ASTC_SRC` |
+| ANGLE (optional: OpenGL ES on Vulkan) | [ANGLE](https://chromium.googlesource.com/angle/angle), then `python3 third_party/build-angle-ps5.py` | `ANGLE_LIB` |
+
+Every path has a default under `~/ps5/` (see the top of `title/build-title.sh`); set the
+variables above when yours are elsewhere.
+
+### 2. Build the engine
+
+```bash
+bash third_party/fetch-boost.sh
+bash title/build-title.sh
+```
+
+The first build also builds dynarmic and astc-encoder for the PS5 (a few minutes). The engine
+is then in `dist/PPSA00000`, ending with a line like:
+
+```
+==> PPSA00000: dist/PPSA00000 (eboot.bin 79509223 bytes, 472 imports)
+```
+
+The build stops if the engine would call a function the PS5 doesn't have
+(`title/console-missing.txt`).
+
+### 3. Make a game's app
+
+```bash
+python3 tools/make_app.py games/temple-run-2 --engine dist/PPSA00000
+```
+
+This makes `dist/PPSA26379`: the engine with that game's title id, name, icon and background.
+
+### 4. Put it on the PS5
+
+1. Copy the app's folder (e.g. `dist/PPSA26379`) to `/data/homebrew/` on the console (FTP).
+2. Put your copy of the game (`.apk`, `.xapk`, `.apks` or `.apkm`) in its `game` folder.
+3. Start it from the home screen.
+
+After a new build, `PS5=<console IP> bash tools/upload.sh PPSA26379` sends only what changed.
+
+### 5. Read the log
+
+Each app writes `android.log` in its folder (`/data/homebrew/<title id>/android.log`), and
+streams it live while it runs:
+
+```bash
+python3 tools/live_log.py --host <console IP>
+```
+
+## License
+
+GPL-3.0 ([LICENSE](LICENSE)).
