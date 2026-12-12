@@ -533,10 +533,15 @@ static int log_min_prio(void) {
 }
 
 void rbx_signin_hint(int challenge); // gameactivity_host.c
+void rbx_lua_app_returned(void);     // gameactivity_host.c: the gamepad connects again
 int __android_log_write(int prio, const char *tag, const char *text) {
-    if (tag && text && tag[0] == 'R' && !strcmp(tag, "Roblox") && strstr(text, "type(APP_READY")) { // (Roblox's own log line)
-        if (strstr(text, "data(ChallengeHybridWebView)")) rbx_signin_hint(1);
-        else if (strstr(text, "data(Landing)") || strstr(text, "data(Login)")) rbx_signin_hint(0);
+    if (tag && text && tag[0] == 'R' && !strcmp(tag, "Roblox")) { // (Roblox's own log lines)
+        if (strstr(text, "onLuaAppDidReturn()"))
+            rbx_lua_app_returned(); // its input was reset with the game's DataModel
+        if (strstr(text, "type(APP_READY")) {
+            if (strstr(text, "data(ChallengeHybridWebView)")) rbx_signin_hint(1);
+            else if (strstr(text, "data(Landing)") || strstr(text, "data(Login)")) rbx_signin_hint(0);
+        }
     }
     if (prio < log_min_prio()) return 1;
     droid_log("[%s/%s] %s", log_level(prio), tag ? tag : "", text ? text : "");

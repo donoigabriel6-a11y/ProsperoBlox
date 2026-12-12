@@ -255,6 +255,8 @@ static void rbx_mouse_move(float x, float y, float dx, float dy) {
     if (told++ < 6) droid_log("roblox: nativePassMouseMove(%.0f, %.0f, %.0f, %.0f)", x, y, dx, dy);
 }
 static int rbx_gp_mode; // 1: the pad is a gamepad for Roblox, 0: the cursor / touchpad as touchscreen
+static int rbx_lua_returned; // Roblox logged onLuaAppDidReturn(): its input was reset (android_shim.c)
+void rbx_lua_app_returned(void) { __atomic_store_n(&rbx_lua_returned, 1, __ATOMIC_RELEASE); }
 static void rbx_gp_tick(void);
 static void *ga_activity;
 static int64_t ga_handle;
@@ -712,6 +714,25 @@ static void rbx_gp_switch(int to_gamepad) {
         droid_notice("Roblox: mouse cursor mode. Press any other button for the gamepad.");
     }
     droid_log("roblox: the pad is now a %s", to_gamepad ? "gamepad" : "cursor");
+}
+// Leaving a game resets Roblox's input: its LuaApp makes a new DataModel, and the gamepad's
+// natives must be connected to it again (the pad's buttons then went nowhere until the app
+// restarted). release / disconnect / connect / the sticks' state, once the LuaApp is back.
+static void rbx_gp_reconnect(void) {
+    if (!rbx_gp_mode || !rbx_gp_up) return;
+    rbx_gp_release_all();
+    if (rbx_gp_up) {
+        const uint64_t xr[3] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls, RBX_GP_DEV };
+        rbx_call(rbx_gp_fn[5], xr, 3, NULL, 0);
+        rbx_gp_up = 0;
+    }
+    rbx_gp_connect();
+    if (rbx_gp_up) rbx_gp_motion(&rbx_last_motion);
+}
+static void rbx_lua_app_tick(void) {
+    if (!__atomic_exchange_n(&rbx_lua_returned, 0, __ATOMIC_ACQ_REL)) return;
+    droid_log("roblox: the Lua app returned: connecting the gamepad again");
+    rbx_gp_reconnect();
 }
 // ---- RemoteInput (the debug tool, tools.txt "RemoteInput"): Roblox's pad driven from the PC -----
 // TCP port 9027, one line a command (each answered "ok"): "btn <Android keycode> <ms held>" (96 A,
@@ -1704,6 +1725,7 @@ void gameactivity_run(so_module *mod, void (*poll)(void (*)(const droid_input_ev
         if (poll) poll(ga_input);
         cursor_tick();
         if (roblox) rbx_phys_poll();
+        if (roblox) rbx_lua_app_tick();
         tap_tick(s % 30 == 0);
         if (roblox) rbx_kb_poll();
         if (roblox) rbx_session_poll();
