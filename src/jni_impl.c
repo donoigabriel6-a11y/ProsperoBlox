@@ -266,7 +266,11 @@ enum { F_SDK_INT = 1, F_GODOT_IO, F_GODOT_NET_UTILS, F_SOURCE_DIR, F_PUBLIC_SOUR
        F_BUILD_DISPLAY, F_BUILD_PREVIEW_SDK_INT, F_BUILD_SN, F_BUILD_SERIAL,
        // PackageInfo / ApplicationInfo members Easy Anti-Cheat reads when it lists the device's
        // packages (getFieldIdByName had none of them: "Unknown field name" for every one)
-       F_PACKAGE_NAME, F_SHARED_USER_ID, F_APPLICATION_INFO, F_CLASS_NAME, F_PROCESS_NAME, F_SIGNATURES };
+       F_PACKAGE_NAME, F_SHARED_USER_ID, F_APPLICATION_INFO, F_CLASS_NAME, F_PROCESS_NAME, F_SIGNATURES,
+       // android.content.res.Configuration (GameActivity's initializeNativeCode reads these:
+       // Roblox saw an undefined keyboard and treated the console as a touch-only phone)
+       F_CONFIG_HARD_KEYBOARD_HIDDEN, F_CONFIG_KEYBOARD, F_CONFIG_KEYBOARD_HIDDEN,
+       F_CONFIG_NAVIGATION, F_CONFIG_NAVIGATION_HIDDEN, F_CONFIG_TOUCHSCREEN };
 
 // Godot reads these static fields off its Godot class (GodotIO, GodotNetUtils).
 static char godot_io_object[] = "org/godotengine/godot/GodotIO";
@@ -339,6 +343,15 @@ NameToFieldID nameToFieldId[] = {
     { F_PACKAGE_NAME, "packageName", FIELD_TYPE_OBJECT }, { F_SHARED_USER_ID, "sharedUserId", FIELD_TYPE_OBJECT },
     { F_APPLICATION_INFO, "applicationInfo", FIELD_TYPE_OBJECT }, { F_CLASS_NAME, "className", FIELD_TYPE_OBJECT },
     { F_PROCESS_NAME, "processName", FIELD_TYPE_OBJECT }, { F_SIGNATURES, "signatures", FIELD_TYPE_OBJECT },
+    // android.content.res.Configuration: GameActivity's native code reads these while it starts
+    // (the log said "hardKeyboardHidden ... unknown, a stub" and the others). Android's values
+    // for a touch phone with a QWERTY keyboard attached, and no navigation buttons.
+    { F_CONFIG_HARD_KEYBOARD_HIDDEN, "hardKeyboardHidden", FIELD_TYPE_INT },
+    { F_CONFIG_KEYBOARD, "keyboard", FIELD_TYPE_INT },
+    { F_CONFIG_KEYBOARD_HIDDEN, "keyboardHidden", FIELD_TYPE_INT },
+    { F_CONFIG_NAVIGATION, "navigation", FIELD_TYPE_INT },
+    { F_CONFIG_NAVIGATION_HIDDEN, "navigationHidden", FIELD_TYPE_INT },
+    { F_CONFIG_TOUCHSCREEN, "touchscreen", FIELD_TYPE_INT },
 };
 
 FieldsBoolean fieldsBoolean[] = {};
@@ -358,6 +371,10 @@ FieldsInt fieldsInt[] = {
     { F_SO_REVERSE_LANDSCAPE, 8 }, { F_SO_REVERSE_PORTRAIT, 9 }, { F_SO_FULL_SENSOR, 10 },
     { F_SO_USER_LANDSCAPE, 11 }, { F_SO_USER_PORTRAIT, 12 }, { F_SO_FULL_USER, 13 }, { F_SO_LOCKED, 14 },
     { F_USER_ID, 0 }, { F_BUILD_VERSION, 35 }, { F_BUILD_RO, 0 }, { F_BUILD_PREVIEW_SDK_INT, 0 },
+    // Configuration: HARDKEYBOARDHIDDEN_NO (1), KEYBOARD_QWERTY (2), KEYBOARDHIDDEN_NO (1),
+    // NAVIGATION_NONAV (1), NAVIGATIONHIDDEN_YES (2), TOUCHSCREEN_FINGER (3)
+    { F_CONFIG_HARD_KEYBOARD_HIDDEN, 1 }, { F_CONFIG_KEYBOARD, 2 }, { F_CONFIG_KEYBOARD_HIDDEN, 1 },
+    { F_CONFIG_NAVIGATION, 1 }, { F_CONFIG_NAVIGATION_HIDDEN, 2 }, { F_CONFIG_TOUCHSCREEN, 3 },
 };
 // Strings are made at jni_setup (FalsoJNI strings are heap memory).
 FieldsObject fieldsObject[] = {

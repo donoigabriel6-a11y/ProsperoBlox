@@ -8342,9 +8342,9 @@ static jvalue rbx_platform_params_body(void) {
     const char *assets = gameactivity_rbx_assets();
     o->field[0].l = jstr(assets && assets[0] ? assets : "");
     o->field[1].f = 1.0f; // dpiScale
-    o->field[2].z = 0;    // keyboard: no (gamepad plus the pad's touch emulation)
-    o->field[3].z = 0;    // mouse: no
-    o->field[4].z = 1;    // touch: yes
+    o->field[2].z = 1;    // keyboard: yes (the console's own, through ps5_input.c)
+    o->field[3].z = 1;    // mouse: yes
+    o->field[4].z = 1;    // touch: yes (the touchpad)
     o->field[5].i = 65;   // viewport height mm (1080 px at 420 dpi)
     o->field[6].i = 116;  // viewport width mm (1920 px)
     return L((jobject)o);
