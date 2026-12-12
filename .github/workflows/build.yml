@@ -136,8 +136,13 @@ jobs:
       - name: Create release zip
         run: |
           cd "$GITHUB_WORKSPACE"
-          # Assuming param.json is in sce_sys/
-          DIST=dist/$(python3 -c 'import json; print(json.load(open("sce_sys/param.json"))["titleId"])')
+          # The engine is built from title/sce_sys/param.json (the root
+          # sce_sys/param.json belongs to a game app and has a different id).
+          DIST=dist/$(python3 -c 'import json; print(json.load(open("title/sce_sys/param.json"))["titleId"])')
+          if [ ! -d "$DIST" ]; then
+            echo "the built app is missing: $DIST" >&2
+            exit 1
+          fi
           mkdir -p release
           zip -r release/ps5-hydroid-app.zip "$DIST"
 
