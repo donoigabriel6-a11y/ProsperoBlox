@@ -2,11 +2,12 @@
 # Build the PS5 title on a local Ubuntu 24.04 host (native or WSL2), following
 # the same steps as .github/workflows/build.yml:
 #   PS5_Vulkan's toolchain, payload SDK, signing tool and runtime;
-#   Vulkan headers (compile only, no RADV); ps5-opengl; the Android NDK;
-#   Boost, dynarmic and astc-encoder; then title/build-title.sh.
+#   the published RADV release driver (Vulkan); Vulkan headers; ps5-opengl;
+#   the Android NDK; Boost, dynarmic and astc-encoder; then title/build-title.sh.
 #
-# No RADV is built: the title links with Vulkan off and the game uses GLES.
-# No FFmpeg is built: the video player is stubbed (as in CI).
+# Vulkan is on when the RADV release is available; without it the title links
+# with Vulkan off and the game uses GLES. No FFmpeg is built: the video player
+# is stubbed (as in CI).
 #
 #   bash tools/build-local.sh
 #
@@ -76,14 +77,43 @@ say "Building the clean-room libc and ps5-native-tool"
 mkdir -p "$vk/build/host"
 cp "$vk/build/runtime-shim/ps5-native-tool" "$vk/build/host/ps5-native-tool"
 
-# 3. Vulkan headers for the Vulkan bridge's compile. No RADV archive, so
-#    vk_ps5.c's weak vk_icdGetInstanceProcAddr leaves Vulkan off at run time.
+# 3. The RADV release driver (Vulkan). The app workflow publishes it as the
+#    radv-release GitHub release; fetching it makes this build match CI and
+#    turns Vulkan on. Without it the title still builds and runs on GLES.
+radv_dir=$vk/.deps/native/radv-release
+radv_url=${HYDROID_RADV_URL:-https://github.com/donoigabriel6-a11y/roblox-ps5/releases/download/radv-release}
+if [[ ${HYDROID_RADV:-1} != 0 && ! -f $radv_dir/lib/libvulkan_radeon.ps5.a ]]; then
+    say "Fetching the RADV release driver (Vulkan)"
+    radv_tmp=$(mktemp -d)
+    if curl -fsSL --retry 3 -o "$radv_tmp/libvulkan_radeon.ps5.a" \
+            "$radv_url/libvulkan_radeon.ps5.a" &&
+        curl -fsSL --retry 3 -o "$radv_tmp/SHA256SUMS" "$radv_url/SHA256SUMS"; then
+        expected=$(awk '/libvulkan_radeon\.ps5\.a$/ { print $1 }' "$radv_tmp/SHA256SUMS")
+        actual=$(sha256sum "$radv_tmp/libvulkan_radeon.ps5.a" | awk '{ print $1 }')
+        if [[ -z $expected || $expected != "$actual" ]]; then
+            rm -rf "$radv_tmp"
+            echo "RADV checksum mismatch: expected '$expected', got '$actual'" >&2
+            exit 1
+        fi
+        mkdir -p "$radv_dir/lib"
+        mv "$radv_tmp/libvulkan_radeon.ps5.a" "$radv_dir/lib/"
+        curl -fsSL --retry 3 -o "$radv_dir/PROVENANCE.txt" "$radv_url/PROVENANCE.txt" || true
+        say "RADV ready: Vulkan on"
+    else
+        say "RADV release unavailable: Vulkan off, the game runs on OpenGL ES"
+    fi
+    rm -rf "$radv_tmp"
+fi
+
+# 4. Vulkan headers for the Vulkan bridge's compile. With RADV fetched above,
+#    the title links it; without it, vk_ps5.c's weak vk_icdGetInstanceProcAddr
+#    leaves Vulkan off at run time.
 if [[ ! -f $vulkan_headers/vulkan/vulkan.h ]]; then
     say "Fetching Vulkan headers"
     git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Headers.git "$root/vulkan-headers"
 fi
 
-# 4. ps5-opengl SDK 1.0.2, restored to the layout the build expects.
+# 5. ps5-opengl SDK 1.0.2, restored to the layout the build expects.
 if [[ ! -f $opengl_sdk/lib/libPS5OpenGL.a ]]; then
     say "Downloading ps5-opengl SDK 1.0.2"
     opengl_raw=$root/ps5-opengl-sdk-raw
@@ -95,7 +125,7 @@ if [[ ! -f $opengl_sdk/lib/libPS5OpenGL.a ]]; then
     cp -r "$opengl_raw/sdk/." "$opengl_sdk/"
 fi
 
-# 5. Android NDK r27c.
+# 6. Android NDK r27c.
 if [[ ! -d $ndk ]]; then
     say "Downloading Android NDK r27c"
     wget -q https://dl.google.com/android/repository/android-ndk-r27c-linux.zip \
@@ -104,7 +134,7 @@ if [[ ! -d $ndk ]]; then
     rm -f "$root/ndk.zip"
 fi
 
-# 6. Build-time dependencies. build-title.sh builds mbedTLS itself; these are
+# 7. Build-time dependencies. build-title.sh builds mbedTLS itself; these are
 #    the sources it needs to exist first.
 if [[ ! -f $boost/boost/version.hpp ]]; then
     say "Fetching Boost headers"
@@ -119,8 +149,8 @@ if [[ ! -d $astc_src/Source ]]; then
     git clone --depth 1 -b 4.8.0 https://github.com/ARM-software/astc-encoder.git "$astc_src"
 fi
 
-# 7. The title.
-say "Building the PS5 title (GLES; video player disabled)"
+# 8. The title.
+say "Building the PS5 title (Vulkan when RADV is present; video player disabled)"
 cd "$repo"
 PS5_VULKAN=$vk \
 PS5_PAYLOAD_SDK=$sdk \
