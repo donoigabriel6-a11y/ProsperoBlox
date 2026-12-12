@@ -24,7 +24,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            clang-18 lld-18 llvm-18 \
+            clang-18 lld-18 llvm-18 libclang-rt-18-dev \
             cmake ninja-build python3-mako python3-markupsafe \
             git curl wget zip unzip pip rsync
           # Symlink clang-18 to unversioned names
@@ -50,7 +50,16 @@ jobs:
           # Build ps5-native-tool and clean-room runtime
           cd /opt/ps5-vulkan
           bash tools/rebuild-libc.sh
-          # We skip the heavy Mesa build in CI and use the ps5-opengl SDK for Vulkan headers
+          # We skip the heavy Mesa build in CI: the Vulkan bridge's headers come
+          # from Vulkan-Headers below, and the title links without RADV (GLES).
+
+      - name: Set up Vulkan headers
+        run: |
+          # A full PS5_Vulkan build publishes Vulkan headers next to the RADV
+          # archive. CI skips the heavy Mesa driver, so the Vulkan bridge's
+          # compile gets upstream's headers; without RADV the title links with
+          # Vulkan off and runs the game on GLES.
+          git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Headers.git /opt/vulkan-headers
 
       - name: Set up ps5-opengl SDK
         run: |
@@ -110,6 +119,7 @@ jobs:
           export PS5_PAYLOAD_SDK="/opt/ps5-vulkan/.deps/native/ps5-payload-sdk"
           export PS5_OPENGL_PREFIX=/opt/ps5-opengl-sdk/sdk
           export PS5_OPENGL_SDK=/opt/ps5-opengl-sdk
+          export VULKAN_HEADERS=/opt/vulkan-headers/include
           export ANDROID_NDK=/opt/android/android-ndk-r27c
           export DYNARMIC_SRC=/opt/dynarmic
           export DYNARMIC_OUT="$GITHUB_WORKSPACE/../build-dynarmic"

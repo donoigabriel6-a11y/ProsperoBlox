@@ -64,7 +64,13 @@ if [[ -n ${SKIP_FFMPEG:-} ]]; then
 fi
 cc "${cflags[@]}" -c "$repo/src/app_main.c" -o "$work/obj/app_main.o"
 cc "${cflags[@]}" -c "$repo/src/soloader.c" -o "$work/obj/soloader.o"
-vk_include=$vk/.deps/native/radv-release/include
+# Vulkan headers: RADV's build publishes them with the archive, but a GLES-only
+# build (CI) has no RADV, so it can point VULKAN_HEADERS at Vulkan-Headers.
+vk_include=${VULKAN_HEADERS:-$vk/.deps/native/radv-release/include}
+if [[ ! -f $vk_include/vulkan/vulkan.h ]]; then
+    echo "!! Vulkan headers not found at $vk_include/vulkan/vulkan.h (set VULKAN_HEADERS)" >&2
+    exit 2
+fi
 for f in android_shim wide32 ipa_install vfile imangi_xls texspy phone_gl https game_backup firebase_rc mediandk video_tex video_player gameactivity_host write_behind guest_heap big_files thread_place libc_extra gtasa_host cocos_host mortar_host blast_host ps5_keyboard epoll_kqueue hoyo_login web_check qr bionic_shim native_activity display opensl arm_imports linux_abi apk godot_host \
     arm_modules unity_host java_layer vulkan_bridge overlay_stats quick_menu ui_icons sensors dpad_grid keymap vk_ps5 overlay_art game_settings ui_gl ui_font ui_sound game_file net_shim libc_missing unity_patch apk_sign arm_trace; do
     # FFmpeg is disabled in CI (SKIP_FFMPEG): mediandk.c and video_player.c
@@ -139,21 +145,34 @@ done
 cc -std=c++20 -O2 -fno-exceptions -fno-rtti -c "$native/app_crt.cpp" -o "$work/app_crt.o"
 cc -std=c++20 -O2 -fno-exceptions -fno-rtti -c "$native/app_cpp_runtime.cpp" -o "$work/app_cpp_runtime.o"
 
-# 3. Link with the title recipe and RADV (Vulkan games), its Mesa names made private so
-#    it sits beside ps5-opengl's Mesa (title/isolate-radv.py, ProsperoEden's method).
+# 3. Link with the title recipe: the SDK runtime and platform layer, then RADV
+#    when its archive is built (Vulkan games), its Mesa names made private so
+#    it sits beside ps5-opengl's Mesa (title/isolate-radv.py, ProsperoEden's
+#    method). Without RADV the recipe still supplies the runtime; vk_ps5.c's
+#    weak vk_icdGetInstanceProcAddr then leaves Vulkan off (GLES fallback).
 radv_src=$vk/.deps/native/radv-release/lib/libvulkan_radeon.ps5.a
-radv_iso=${RADV_ISOLATED:-$HOME/ps5/ps5droid/build-radv-isolated}
-if [[ ! -f $radv_iso/libvulkan_radeon.ps5.a || $radv_src -nt $radv_iso/libvulkan_radeon.ps5.a ]]; then
-    python3 "$repo/title/isolate-radv.py" "$radv_src" "$radv_iso" || exit 2
+radv_inputs=()
+radv_archive=$radv_src
+if [[ -f $radv_src ]]; then
+    radv_iso=${RADV_ISOLATED:-$HOME/ps5/ps5droid/build-radv-isolated}
+    if [[ ! -f $radv_iso/libvulkan_radeon.ps5.a || $radv_src -nt $radv_iso/libvulkan_radeon.ps5.a ]]; then
+        python3 "$repo/title/isolate-radv.py" "$radv_src" "$radv_iso" || exit 2
+    fi
+    radv_archive=$radv_iso/libvulkan_radeon.ps5.a
+    radv_inputs=(-u vk_icdGetInstanceProcAddr)
+else
+    echo "==> RADV not built: Vulkan off, OpenGL ES only"
+    "$sdk/bin/prospero-ar" rcs "$work/empty-radv.a"
+    radv_archive=$work/empty-radv.a
 fi
 # shellcheck source=/dev/null
 source "$vk/tools/radv-link.sh"
-radv_link_recipe "$vk" "$sdk" "$radv_iso/libvulkan_radeon.ps5.a" || exit 2
+radv_link_recipe "$vk" "$sdk" "$radv_archive" || exit 2
 inputs=()
 for item in "${radv_link_inputs[@]}"; do # RADV whole (its dispatch tables name everything weakly)
     inputs+=("$item")
 done
-inputs+=(-u vk_icdGetInstanceProcAddr)
+inputs+=("${radv_inputs[@]}")
 "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --error-limit=0 \
     --eh-frame-hdr --no-dynamic-linker -z nodynamic-undefined-weak "${radv_link_flags[@]}" \
     --wrap=sceVideoOutOpen --wrap=sceVideoOutSetFlipRate \
