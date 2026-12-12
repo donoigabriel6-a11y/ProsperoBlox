@@ -204,6 +204,39 @@ int droid_ctor_stdin(int fd) {
     droid_show(msg);
     return 1;
 }
+// The last constructors entered, for a fault report (arm_cpu.cpp's report_state): one that reads
+// through NULL ends the loop below with ok=0, and every initializer after it is skipped - the
+// panic that follows (Roblox's RSL) names nothing useful, so this does. Kept per thread: another
+// library's constructors may load one of their own (dlopen in a constructor).
+#define CTOR_RING 8
+static _Thread_local struct {
+    char mod[32];
+    int idx, count;
+    uint64_t fn;
+} ctor_ring[CTOR_RING];
+static _Thread_local int ctor_ring_puts;
+
+static void arm_ctor_note(const char *mod, int idx, int count, uint64_t fn) {
+    int at = ctor_ring_puts % CTOR_RING;
+    snprintf(ctor_ring[at].mod, sizeof(ctor_ring[at].mod), "%s", mod);
+    ctor_ring[at].idx = idx;
+    ctor_ring[at].count = count;
+    ctor_ring[at].fn = fn;
+    ctor_ring_puts++;
+}
+
+// i from 0 (the oldest kept) to n-1. 0 = no such entry. (arm_cpu.cpp)
+int arm_ctor_get(int i, const char **mod, int *idx, int *count, uint64_t *fn) {
+    const int n = ctor_ring_puts < CTOR_RING ? ctor_ring_puts : CTOR_RING;
+    if (i < 0 || i >= n) return 0;
+    const int at = (ctor_ring_puts - n + i) % CTOR_RING;
+    *mod = ctor_ring[at].mod;
+    *idx = ctor_ring[at].idx;
+    *count = ctor_ring[at].count;
+    *fn = ctor_ring[at].fn;
+    return 1;
+}
+
 // the game's library folder has this library
 static int game_has_lib(const char *name) {
     char p[512];
@@ -429,6 +462,7 @@ so_module *arm_module_load(const char *name) {
         if (ue4_probe && c == 0 && getenv("DROID_TRACE_UE4")) droid_host_trace = 1;
         const char *was = ctor_module;
         ctor_module = base;
+        arm_ctor_note(am->name, c, am->m.ctor_count, am->m.ctors[c]);
         arm_call(am->m.ctors[c], NULL, 0, &ok);
         ctor_module = was;
         if (ue4_probe && c == 0) droid_host_trace = 0;

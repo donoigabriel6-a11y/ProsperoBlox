@@ -812,8 +812,19 @@ struct Cpu final : Dynarmic::A64::UserCallbacks {
     // A fault in fastmem lands here (dynarmic retries the access through these):
     // NULL-ish or non-canonical addresses stop the JIT with a report instead of
     // crashing the console.
-    std::uint64_t bad_addr = 0;
+    std::uint64_t bad_addr = 0; // 1 when the access was to address 0 (see FaultState.addr)
     int bad_write = 0;
+    // The registers at the access itself, not after the block returned (dynarmic keeps
+    // updating them past the callback, so a report from the end of Run() can show the
+    // return stub instead of the fault): the stack chain below then names the constructor
+    // and the call that dereferenced NULL.
+    struct FaultState {
+        bool valid = false;
+        VAddr addr = 0;
+        int write = 0;
+        std::uint64_t pc = 0, lr = 0, sp = 0;
+        std::uint64_t x[31]{};
+    } fault;
     bool bad(VAddr a, int write) {
         // only a fastmem fault gets here: on the console, an address not mapped at all is a
         // report with the game's registers too, not a crash of ours (V8 read its sandbox
@@ -825,6 +836,14 @@ struct Cpu final : Dynarmic::A64::UserCallbacks {
         if (!bad_addr) {
             bad_addr = a ? a : 1;
             bad_write = write;
+            FaultState &f = fault;
+            f.valid = true;
+            f.addr = a;
+            f.write = write;
+            f.pc = jit->GetPC();
+            f.lr = jit->GetRegister(30);
+            f.sp = jit->GetSP();
+            for (int r = 0; r < 31; r++) f.x[r] = jit->GetRegister(r);
         }
         failed = true;
         jit->HaltExecution();
@@ -1534,16 +1553,20 @@ static void where(std::uint64_t a, char *out, size_t n) {
     }
 }
 
-static void report_state(Cpu *cpu, const char *what);
+static void report_state(Cpu *cpu, const char *what, const Cpu::FaultState *snap);
+
+// arm_modules.c: the last constructors entered (for a null read inside one)
+extern "C" int arm_ctor_get(int i, const char **mod, int *idx, int *count, std::uint64_t *fn);
 
 static void report_bad_access(Cpu *cpu) {
-    report_state(cpu, cpu->bad_write ? "BAD write" : "BAD read");
+    report_state(cpu, cpu->bad_write ? "BAD write" : "BAD read", cpu->fault.valid ? &cpu->fault : nullptr);
 }
 
 // A crash report's ARM half (app_main.c's handler): this thread's registers, the
 // return addresses on its stacks, its last calls. Nothing when it runs no ARM code.
 extern "C" void arm_crash_state(void) {
-    if (ts.depth > 0 && ts.cpus[ts.depth - 1]) report_state(ts.cpus[ts.depth - 1], "crash");
+    if (ts.depth > 0 && ts.cpus[ts.depth - 1])
+        report_state(ts.cpus[ts.depth - 1], "crash", ts.cpus[ts.depth - 1]->fault.valid ? &ts.cpus[ts.depth - 1]->fault : nullptr);
 }
 
 // This thread's ARM stack now: from its sp to its top. 0 = it runs no ARM code.
@@ -1628,31 +1651,57 @@ extern "C" void arm_guest_fp_chain(const char *why) {
     }
 }
 
-static void report_state(Cpu *cpu, const char *what) {
+static void report_state(Cpu *cpu, const char *what, const Cpu::FaultState *snap = nullptr) {
     auto &j = *cpu->jit;
+    const std::uint64_t pc_v = snap ? snap->pc : j.GetPC();
+    const std::uint64_t lr_v = snap ? snap->lr : j.GetRegister(30);
+    const std::uint64_t sp_v = snap ? snap->sp : j.GetSP();
+    auto reg = [&](int r) { return snap ? (r == 30 ? snap->lr : (r < 30 ? snap->x[r] : 0)) : j.GetRegister(r); };
     char pc[96], lr[96];
-    where(j.GetPC(), pc, sizeof(pc));
-    where(j.GetRegister(30), lr, sizeof(lr));
-    droid_log("arm: %s at %#llx — stopped. guest pc %s (block after the access), lr %s, sp %#llx", what,
-              (unsigned long long)cpu->bad_addr, pc, lr, (unsigned long long)j.GetSP());
+    where(pc_v, pc, sizeof(pc));
+    where(lr_v, lr, sizeof(lr));
+    if (snap) {
+        droid_log("arm: %s at %#llx%s - stopped. guest pc %s (block of the access), lr %s, sp %#llx", what,
+                  (unsigned long long)snap->addr, snap->addr ? "" : " (NULL)", pc, lr, (unsigned long long)sp_v);
+    } else {
+        droid_log("arm: %s at %#llx - stopped. guest pc %s (block after the access), lr %s, sp %#llx", what,
+                  (unsigned long long)cpu->bad_addr, pc, lr, (unsigned long long)sp_v);
+    }
     for (int i = 0; i < 31; i += 4) {
         char line[256];
         int n = 0;
         for (int k = i; k < i + 4 && k < 31; k++)
-            n += std::snprintf(line + n, sizeof(line) - n, " x%-2d %#18llx", k, (unsigned long long)j.GetRegister(k));
+            n += std::snprintf(line + n, sizeof(line) - n, " x%-2d %#18llx", k, (unsigned long long)reg(k));
         droid_log("arm:%s", line);
     }
     // the code before the return address (a packed library's code is only readable at run time):
     // the call that went wrong and how it got its target
     if (std::strstr(lr, ".so+")) {
-        const std::uint32_t *c = reinterpret_cast<const std::uint32_t *>(j.GetRegister(30) - 0x60);
+        const std::uint32_t *c = reinterpret_cast<const std::uint32_t *>(lr_v - 0x60);
         for (int i = 0; i < 32; i += 8)
             droid_log("arm:   code lr%+d: %08x %08x %08x %08x %08x %08x %08x %08x", i * 4 - 0x60, c[i], c[i + 1],
                       c[i + 2], c[i + 3], c[i + 4], c[i + 5], c[i + 6], c[i + 7]);
     }
     {
+        // the constructor that was running (arm_modules.c keeps the last few)
+        const char *cmod;
+        int cidx, ccount;
+        std::uint64_t cfn;
+        int have = 0;
+        while (arm_ctor_get(have, &cmod, &cidx, &ccount, &cfn)) have++;
+        if (have > 0) {
+            droid_log("arm: last constructors run (oldest first):");
+            for (int i = 0; i < have; i++) {
+                arm_ctor_get(i, &cmod, &cidx, &ccount, &cfn);
+                char at[96];
+                where(cfn, at, sizeof(at));
+                droid_log("arm:   %s #%d/%d %s", cmod, cidx, ccount, at);
+            }
+        }
+    }
+    {
         const std::uint64_t lo = reinterpret_cast<std::uint64_t>(cpu->stack.get()), top0 = lo + cpu->stack_bytes;
-        std::uint64_t from = j.GetSP();
+        std::uint64_t from = sp_v;
         std::uint64_t top = top0;
         if (from >= top0 || from + 0x10000 < lo) { // sp on a stack of the game's own (fibers, coroutines): 16 KB of it
             top = from + 0x4000;
@@ -1661,7 +1710,7 @@ static void report_state(Cpu *cpu, const char *what) {
         }
         if (droid_game_in("com.roblox.")) { // (debugging Roblox's allocator: what the registers' objects hold)
             for (int r : { 0, 19, 20, 22, 25 }) {
-                const std::uint64_t a = j.GetRegister(r);
+                const std::uint64_t a = reg(r);
                 if (a < 0x1000000000ull || a > 0x4000000000ull || (a & 7)) continue;
                 const std::uint64_t *w = reinterpret_cast<const std::uint64_t *>(a);
                 for (int k = 0; k < 24; k += 4)
@@ -1670,7 +1719,7 @@ static void report_state(Cpu *cpu, const char *what) {
             }
         }
         droid_log("arm:   stack %#llx..%#llx, sp %#llx: return addresses from %#llx up:", (unsigned long long)lo,
-                  (unsigned long long)top, (unsigned long long)j.GetSP(), (unsigned long long)from);
+                  (unsigned long long)top, (unsigned long long)sp_v, (unsigned long long)from);
         int shown = 0;
         for (std::uint64_t at = from; at + 8 <= top && shown < 48; at += 8) {
             std::uint64_t v;
@@ -1701,7 +1750,7 @@ static void report_state(Cpu *cpu, const char *what) {
     {
         const std::uint64_t lo = reinterpret_cast<std::uint64_t>(cpu->stack.get()), hi = lo + cpu->stack_bytes;
         for (int k = 0; k < 31; k++) {
-            const std::uint64_t r = j.GetRegister(k);
+            const std::uint64_t r = reg(k);
             if (r < lo || r + 96 > hi) {
 #ifdef DROID_PC
                 // PC: text a register points to anywhere readable (an engine's message on its heap)
@@ -1755,7 +1804,7 @@ static void report_state(Cpu *cpu, const char *what) {
         if (!c) continue;
         const std::uint64_t lo = reinterpret_cast<std::uint64_t>(c->stack.get());
         const std::uint64_t top = lo + c->stack_bytes;
-        const std::uint64_t from = c == cpu ? j.GetSP() : c->jit->GetSP();
+        const std::uint64_t from = c == cpu ? sp_v : c->jit->GetSP();
         if (from < lo || from >= top) continue;
         droid_log("arm:   stack of depth %d (sp %#llx, %llu bytes used):", d, (unsigned long long)from,
                   (unsigned long long)(top - from));
@@ -1859,6 +1908,8 @@ bool run(std::uint64_t fn, const std::uint64_t *x, const Vector *v, Vector *v0_o
     jit.SetPC(fn);
     cpu->tpidr_el0 = ts.tpidr;
     cpu->failed = false;
+    cpu->fault.valid = false; // (a fault of an earlier run, kept for its report, is done)
+    cpu->fault.addr = 0;
     ThreadInfo *info = thread_info();
     void *was_running = info->running.load();
     info->running.store(cpu);
