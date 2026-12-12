@@ -1554,11 +1554,68 @@ void view_decide(const char *apk, const unsigned char *manifest, size_t manifest
         says_portrait ? "portrait only" : "not portrait only", unity, o);
 }
 
-static void choose_renderer(void) {
+// Roblox on Vulkan: a run that dies before its first frame is not retried blindly. The marker
+// below names the game file, this build and how many Vulkan starts in a row drew nothing; the
+// Vulkan bridge removes it when the game's first frame is presented. After two such starts the
+// next launch uses GLES, so a bad Vulkan start costs two runs, not every run. (One can be a
+// close during loading, which is not a reason to give up Vulkan.) A new Roblox file or a new
+// app build resets the count.
+static unsigned long long rbx_try_identity(const char *file) {
+    struct stat st;
+    if (!file || stat(file, &st) != 0) return 0;
+    const char *build = __DATE__ " " __TIME__;
+    unsigned long long h = 1469598103934665603ULL;
+    for (const char *p = build; *p; p++) h = (h ^ (unsigned char)*p) * 1099511628211ULL;
+    h ^= (unsigned long long)st.st_size; h *= 1099511628211ULL;
+    h ^= (unsigned long long)st.st_mtime; h *= 1099511628211ULL;
+    return h ? h : 1;
+}
+static void rbx_try_path(char *out, size_t n) {
+    extern char game_dir[256];
+    snprintf(out, n, "%s/vulkan-try.txt", game_dir);
+}
+void droid_vulkan_frame_shown(void) { // vulkan_bridge.c: the game's first frame on the screen
+    char p[320];
+    rbx_try_path(p, sizeof(p));
+    unlink(p);
+}
+
+static void choose_renderer(const char *game_file) {
     int vulkan = manifest_has("android.hardware.vulkan");
     bool gles_requested = (settings.renderer == RENDERER_GLES);
     bool vulkan_requested = (settings.renderer == RENDERER_VULKAN);
     bool angle_requested = (settings.renderer == RENDERER_ANGLE);
+
+    // Roblox has its own Vulkan backend and picks it when the engine is told the device has
+    // Vulkan; its manifest doesn't declare the uses-feature (the app checks at run time). So
+    // Auto gives it Vulkan even without the manifest entry (tools.txt "NoRbxVulkan": GLES).
+    const bool roblox = droid_game_in("com.roblox.") != 0 && !droid_tool("NoRbxVulkan");
+    bool rbx_fallback = false;
+    if (roblox && settings.renderer == RENDERER_AUTO) {
+        char marker[320];
+        rbx_try_path(marker, sizeof(marker));
+        const unsigned long long id = rbx_try_identity(game_file);
+        FILE *f = fopen(marker, "r");
+        int tries = 0;
+        if (f) {
+            unsigned long long old = 0;
+            const int got = fscanf(f, "%llx %d", &old, &tries);
+            fclose(f);
+            if (id && got == 2 && old == id) {
+                if (tries >= 2) {
+                    rbx_fallback = true;
+                    say(0, "renderer: OpenGL ES (two Vulkan starts in a row drew no frame; the same game file and app build keep GLES)");
+                }
+            } else {
+                tries = 0;
+                unlink(marker); // a new game file or app build: Vulkan gets its tries again
+            }
+        }
+        if (!rbx_fallback && id) {
+            FILE *w = fopen(marker, "w");
+            if (w) { fprintf(w, "%016llx %d\n", id, tries + 1); fclose(w); }
+        }
+    }
 
     // Priority: requested > auto-detect > fallback
     if (vulkan_requested) {
@@ -1567,9 +1624,10 @@ static void choose_renderer(void) {
     } else if (angle_requested && vulkan) {
         droid_vulkan_wanted = true;
         say(0, "renderer: ANGLE (OpenGL ES on Vulkan, requested)");
-    } else if (!gles_requested && vulkan) {
+    } else if (!gles_requested && !rbx_fallback && (vulkan || roblox)) {
         droid_vulkan_wanted = true;
-        say(0, "renderer: Vulkan (auto-detected, game declares Vulkan)");
+        say(0, "renderer: Vulkan (%s)", roblox && !vulkan ? "Roblox's own Vulkan backend"
+                                                          : "auto-detected, game declares Vulkan");
     } else if (!gles_requested && !vulkan && angle_requested) {
         droid_vulkan_wanted = true;
         say(0, "renderer: ANGLE (OpenGL ES on Vulkan, auto)");
@@ -1670,7 +1728,9 @@ static void run_apk(const char *file) {
         frc_start(vname);
     }
 
-    choose_renderer();
+    choose_renderer(file);
+    if (droid_game_in("com.roblox.") && !settings.cores)
+        say(0, "performance: thread placement is off (settings.txt cores=0); cores=1 gives Roblox's main and render threads a core each");
     // the engines that get their own fixes (android_shim.h); the rest keep the old behaviour
     if (has_entry("lib/arm64-v8a/libyuanshen.so")) droid_quirks |= QUIRK_MIHOYO;
     if (has_entry("lib/arm64-v8a/libGame.so")) droid_quirks |= QUIRK_ROCKSTAR;

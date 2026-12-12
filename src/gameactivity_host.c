@@ -1006,6 +1006,51 @@ static void tap_tick(int look) {
 // Lua app that is the home screen. Without these the library only polls its looper and draws nothing.
 static void *ga_surface_obj;
 void *gameactivity_surface_object(void) { return ga_surface_obj; } // java_layer.c: StartAppParams.surface()
+
+// A fast flag in the client settings JSON: the engine's flags arrive from this object (the app
+// downloads AndroidApp). An existing value is replaced, a missing one added at the front of
+// "applicationSettings". Returns the new string (the old one is freed), or the old one on failure.
+static char *rbx_setting_set(char *json, const char *key, const char *value) {
+    if (!json || !key || !value) return json;
+    char pat[160];
+    snprintf(pat, sizeof(pat), "\"%s\":", key);
+    char *at = strstr(json, pat);
+    if (at) {
+        char *v = at + strlen(pat);
+        while (*v == ' ' || *v == '\t' || *v == '\n' || *v == '\r') v++;
+        if (*v == '"') { // a string value: put ours in its place
+            char *end = strchr(v + 1, '"');
+            if (!end) return json;
+            const size_t head = (size_t)(v + 1 - json), tail = strlen(end + 1), n = strlen(value);
+            char *out = malloc(head + n + tail + 1);
+            if (!out) return json;
+            memcpy(out, json, head);
+            memcpy(out + head, value, n);
+            memcpy(out + head + n, end + 1, tail + 1);
+            free(json);
+            return out;
+        }
+        return json; // (not a string: the engine would not read it as a flag)
+    }
+    static const char anchor[] = "\"applicationSettings\":{";
+    char *brace = strstr(json, anchor);
+    if (!brace) return json;
+    brace += sizeof(anchor) - 1;
+    const size_t head = (size_t)(brace - json), tail = strlen(brace), n = strlen(key), m = strlen(value);
+    char *out = malloc(head + n + m + tail + 8); // "key":"value", + the brace's text and its NUL
+    if (!out) return json;
+    memcpy(out, json, head);
+    char *o = out + head;
+    *o++ = '"';
+    memcpy(o, key, n), o += n;
+    memcpy(o, "\":\"", 3), o += 3;
+    memcpy(o, value, m), o += m;
+    memcpy(o, "\",", 2), o += 2;
+    memcpy(o, brace, tail + 1);
+    free(json);
+    return out;
+}
+
 static char *rbx_client_settings(void) {
     char cache[500];
     snprintf(cache, sizeof(cache), "%s/client_settings.json", game_dir);
@@ -1036,6 +1081,32 @@ static char *rbx_client_settings(void) {
         }
     }
     https_resp_free(&rs);
+    // Roblox has a real Vulkan backend; its launcher only needs to be told to prefer it. The
+    // engine's renderer picks Vulkan when this flag is set (an engine-level flag, not the Java
+    // hasSystemFeature answer). settings.txt renderer=gles, or tools.txt "NoRbxVulkan", leaves
+    // it on GLES.
+    {
+        extern int droid_vulkan_wanted; // app_main.c (choose_renderer)
+        if (json && droid_vulkan_wanted && !renderer_gles()) {
+            json = rbx_setting_set(json, "FFlagDebugGraphicsPreferVulkan", "True");
+            json = rbx_setting_set(json, "FFlagDebugGraphicsDisableVulkan", "False");
+            const int ok = strstr(json, "\"FFlagDebugGraphicsPreferVulkan\":\"True\"") != NULL;
+            droid_log("roblox: client settings: %s", ok ? "Vulkan preferred (FFlagDebugGraphicsPreferVulkan)"
+                                                        : "could not add the Vulkan flag");
+        }
+    }
+    // Roblox's frame scheduler: the app's FPS cap (30 / 60 / 120). Left alone, the engine picks a
+    // cap for the phone it thinks it is on (often 30). "off" (0) leaves its own limiter in charge:
+    // a 240 target would simulate four frames for each one a 60 Hz screen shows.
+    if (json && app_fps_cap_hz() != 0) {
+        const int cap = app_fps_cap_hz();
+        const char *hz = cap == 30 ? "30" : cap == 120 ? "120" : "60";
+        json = rbx_setting_set(json, "DFIntTaskSchedulerTargetFps", hz);
+        char want[80];
+        snprintf(want, sizeof(want), "\"DFIntTaskSchedulerTargetFps\":\"%s\"", hz);
+        droid_log("roblox: client settings: frame target %s fps (%s)", hz,
+                  strstr(json, want) ? "set" : "could not add");
+    }
     // tools.txt "RbxFLog": Roblox's own log categories on (FLog levels are fast flags: put them in the settings it gets)
     extern int droid_tool(const char *name); // game_settings.c
     if (json && droid_tool("RbxFLog")) {

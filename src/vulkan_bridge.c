@@ -1503,6 +1503,8 @@ static VkResult VKAPI_CALL b_vkQueuePresentKHR(VkQueue q, const VkPresentInfoKHR
         game_presented = 1;
         splash_stop(1);
         ui_sound_music_fade_out(3.0f); // the menu theme gives way to the game's own sound
+        void droid_vulkan_frame_shown(void); // app_main.c: this Vulkan try drew a frame
+        droid_vulkan_frame_shown();
         // the thread presenting the game's frames: a core of its own and the top priority when
         // settings.txt cores=1 (Roblox renders and steps its game on a thread no name tells apart)
         void thread_place_role_if_free(int role, const char *why); // thread_place.c
