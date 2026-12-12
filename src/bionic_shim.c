@@ -350,9 +350,12 @@ static void *mc_writer(void *arg) {
         pthread_mutex_lock(&mc_lock);
         if (m->used && m->gen == gen && m->pending) {
             if (ok) {
-                // a file written in place (appStorage.json, cache/http/RBX*) stays in memory, now
-                // evictable: its disk copy is there, and a read does not go back to the slow disk
-                if (mc_scope(m->name) == 3) {
+                // a file written in place (appStorage.json) stays in memory, now evictable: its
+                // disk copy is there, and its next read does not go back to the slow disk. The
+                // HTTP cache's files are written once (the 178 ms was the write, now in memory):
+                // they go back to the disk after this, so a long session does not fill the RAM.
+                const size_t nl = strlen(m->name);
+                if (nl > 16 && !strcmp(m->name + nl - 16, "/appStorage.json")) {
                     m->pending = 0;
                     m->keep = 0;
                     m->gen++;
