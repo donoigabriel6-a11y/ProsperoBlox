@@ -45,6 +45,31 @@ jobs:
           sudo ln -sf /usr/bin/llvm-objcopy-18 /usr/bin/llvm-objcopy
           sudo ln -sf /usr/bin/llvm-strip-18 /usr/bin/llvm-strip
 
+      - name: Prefetch the pinned zlib
+        run: |
+          # setup-native-dependencies.sh downloads zlib from zlib.net, which
+          # intermittently returns a bad copy (a CI run died on its checksum).
+          # Fetch the pinned archive from the upstream GitHub release first;
+          # the setup script verifies the same hash again before using it.
+          dir=/opt/ps5-vulkan/.deps/native/zlib
+          archive=$dir/zlib-1.3.2.tar.gz
+          hash=bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16
+          mkdir -p "$dir"
+          if [[ -f $archive ]] && echo "$hash  $archive" | sha256sum -c --strict --status; then
+            exit 0
+          fi
+          for url in \
+            https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz \
+            https://zlib.net/fossils/zlib-1.3.2.tar.gz; do
+            if curl -fL --retry 5 --retry-all-errors --connect-timeout 20 -o "$archive" "$url" &&
+               echo "$hash  $archive" | sha256sum -c --strict --status; then
+              exit 0
+            fi
+            rm -f "$archive"
+          done
+          echo "could not fetch the pinned zlib archive" >&2
+          exit 1
+
       - name: Set up PS5 Vulkan toolchain
         run: |
           # Clone the pinned PS5 Vulkan revision and its required submodules/forks

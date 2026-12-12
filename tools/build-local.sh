@@ -68,6 +68,25 @@ if [[ ! -d $payload_fork/.git ]]; then
     say "Cloning the pinned PS5 payload SDK fork"
     git clone https://github.com/Mihawk-99/PS5_PayloadSDK.git "$payload_fork"
 fi
+# zlib.net intermittently serves a bad copy; try the upstream GitHub release
+# first. setup-native-dependencies.sh verifies the same hash, and falls back
+# to its own download if this one did not work.
+zlib_dir=$vk/.deps/native/zlib
+zlib_archive=$zlib_dir/zlib-1.3.2.tar.gz
+zlib_hash=bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16
+mkdir -p "$zlib_dir"
+if ! { [[ -f $zlib_archive ]] &&
+    echo "$zlib_hash  $zlib_archive" | sha256sum -c --strict --status; }; then
+    for url in \
+        https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz \
+        https://zlib.net/fossils/zlib-1.3.2.tar.gz; do
+        if curl -fL --retry 5 --retry-all-errors --connect-timeout 20 -o "$zlib_archive" "$url" &&
+            echo "$zlib_hash  $zlib_archive" | sha256sum -c --strict --status; then
+            break
+        fi
+        rm -f "$zlib_archive"
+    done
+fi
 say "Installing the payload SDK and zlib"
 PS5_PAYLOAD_SDK_FORK=$payload_fork bash "$vk/tools/setup-native-dependencies.sh"
 say "Building the clean-room libc and ps5-native-tool"
