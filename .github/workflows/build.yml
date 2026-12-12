@@ -42,45 +42,74 @@ jobs:
         run: |
           # Clone PS5 Vulkan and its required submodules/forks
           git clone --depth 1 https://github.com/Mihawk-99/PS5_Vulkan.git /opt/ps5-vulkan
-          git clone --depth 1 https://github.com/Mihawk-99/PS5_PayloadSDK.git /opt/PS5_PayloadSDK
+          # Full clone for SDK fork to ensure pinned revision is available
+          git clone https://github.com/Mihawk-99/PS5_PayloadSDK.git /opt/PS5_PayloadSDK
           export PS5_PAYLOAD_SDK_FORK=/opt/PS5_PayloadSDK
           bash /opt/ps5-vulkan/tools/setup-native-dependencies.sh
 
-          # Build ps5-native-tool
+          # Build ps5-native-tool and clean-room runtime
           cd /opt/ps5-vulkan
-          # Rebuild libc for runtime
           bash tools/rebuild-libc.sh
-          # Fetch RADV dependencies
-          bash tools/fetch-mesa.sh
-          bash tools/build-psbc-ps5.sh
-          bash tools/build-vulkan-runtime.sh
+          # We skip the heavy Mesa build in CI and use the ps5-opengl SDK for Vulkan headers
 
       - name: Set up ps5-opengl SDK
         run: |
           # Download ps5-opengl SDK v1.0.2
-          PS5_OPENG_URL="https://github.com/darkxex/ps5-opengl/releases/download/v1.0.2/ps5-opengl-sdk-1.0.2.tar.gz"
-          mkdir -p /opt/ps5-opengl-sdk
-          wget -q "$PS5_OPENG_URL" -O /tmp/ps5-opengl.tar.gz
-          tar -xzf /tmp/ps5-opengl.tar.gz -C /opt/ps5-opengl-sdk --strip-components=1
+          PS5_OPENGL_URL="https://github.com/darkxex/ps5-opengl/releases/download/v1.0.2/ps5-opengl-sdk-1.0.2.tar.gz"
+          mkdir -p /opt/ps5-opengl-sdk-raw
+          wget -q "$PS5_OPENGL_URL" -O /tmp/ps5-opengl.tar.gz
+          tar -xzf /tmp/ps5-opengl.tar.gz -C /opt/ps5-opengl-sdk-raw --strip-components=1
+
+          # Reconstruct the older SDK layout expected by the tools
+          mkdir -p /opt/ps5-opengl-sdk/sdk
+          cp -r /opt/ps5-opengl-sdk-raw/sdk/* /opt/ps5-opengl-sdk/sdk/
+          cp -r /opt/ps5-opengl-sdk-raw/third_party /opt/ps5-opengl-sdk/
+          cp -r /opt/ps5-opengl-sdk-raw/toolchain /opt/ps5-opengl-sdk/
+          cp -r /opt/ps5-opengl-sdk-raw/src /opt/ps5-opengl-sdk/
+          cp -r /opt/ps5-opengl-sdk-raw/tools /opt/ps5-opengl-sdk/
+          cp /opt/ps5-opengl-sdk-raw/dependencies.json /opt/ps5-opengl-sdk/
+
+      - name: Set up Android NDK
+        run: |
+          mkdir -p /opt/android
+          wget -q https://dl.google.com/android/repository/android-ndk-r27c-linux.zip -O /tmp/ndk.zip
+          unzip -q /tmp/ndk.zip -d /opt/android
+          rm /tmp/ndk.zip
 
       - name: Build dependencies
         run: |
           # Boost, Dynarmic, mbedtls, astc
           cd "$GITHUB_WORKSPACE"
+          export PS5_VULKAN=/opt/ps5-vulkan
+          export PS5_PAYLOAD_SDK="/opt/ps5-vulkan/.deps/native/ps5-payload-sdk"
           bash third_party/fetch-boost.sh
           bash third_party/build-mbedtls.sh ps5
+
+          # Setup dynarmic sources (build-dynarmic.sh clones it if missing)
+          # We need to ensure the patches apply
+          git clone --depth 1 https://github.com/lioncash/dynarmic.git /opt/dynarmic
+          export DYNARMIC_SRC=/opt/dynarmic
           bash third_party/build-dynarmic.sh
-          # astc build script is called by build-title.sh but we can pre-build
-          bash third_party/build-astc.sh ps5 /opt/astc-ps5-obj
+
+          # Pre-build astc for PS5
+          git clone --depth 1 -b 4.8.0 https://github.com/ARM-software/astc-encoder.git /opt/astc-encoder
+          export ASTC_SRC=/opt/astc-encoder
+          bash third_party/build-astc.sh ps5 /opt/astc-ps5-obj env PS5_PAYLOAD_SDK="$PS5_PAYLOAD_SDK" sh "$PS5_VULKAN/tooling/prospero-clang18"
 
       - name: Build the PS5 engine title
         run: |
           cd "$GITHUB_WORKSPACE"
           export PS5_VULKAN=/opt/ps5-vulkan
           export PS5_PAYLOAD_SDK="/opt/ps5-vulkan/.deps/native/ps5-payload-sdk"
-          export PS5_OPENGL_PREFIX=/opt/ps5-opengl-sdk
+          export PS5_OPENGL_PREFIX=/opt/ps5-opengl-sdk/sdk
+          export PS5_OPENGL_SDK=/opt/ps5-opengl-sdk
+          export ANDROID_NDK=/opt/android/android-ndk-r27c
           export DYNARMIC_SRC=/opt/dynarmic
+          export DYNARMIC_OUT="$GITHUB_WORKSPACE/../build-dynarmic"
           export ASTC_SRC=/opt/astc-encoder
+          export ASTC_PS5_OUT=/opt/astc-ps5-obj
+          # Disable FFmpeg for CI build as we don't have PS5 static libs for it
+          export SKIP_FFMPEG=1
           bash title/build-title.sh
 
       - name: Create release zip
