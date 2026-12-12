@@ -1275,6 +1275,8 @@ static void pace_histogram(double t) {
     }
 }
 
+static double game_can_fps; // pace_frame(): the fps the game's own work allows (the rest is our cap)
+
 static void pace_frame(void) {
     static int even60, initialized, half;
     static double next_at, win_start, work, gaps;
@@ -1311,6 +1313,7 @@ static void pace_frame(void) {
     }
     if (t - win_start >= 2.0 && win_frames > 0) {
         double can = win_frames / (work > 1e-6 ? work : 1e-6); // fps the game could make
+        if (can > 0 && can < 10000) game_can_fps = can;
         int want60 = even60 ? can < 118 : can < 108; // a margin each way
         if (want60 != even60) {
             even60 = want60;
@@ -1495,6 +1498,28 @@ static void idle_stop(void) {
     idle_chain = NULL;
 }
 
+// The frame rate the game actually gets, in the log every 10 s: the stats overlay is off in a
+// one-game app (droid_single_game), so this is how a slow game's numbers get out of it.
+static void fps_stats_note(double now) {
+    static double start, prev, worst;
+    static unsigned frames;
+    if (prev > 0) {
+        const double gap = now - prev;
+        if (gap > 0 && gap < 2.0 && gap > worst) worst = gap;
+    }
+    prev = now;
+    if (start <= 0) { start = now; frames = 0; return; }
+    frames++;
+    const double secs = now - start;
+    if (secs >= 10.0) {
+        droid_log("vulkan: %u frames in %.1f s (%.1f fps, worst frame %.1f ms, game work allows %.0f fps)",
+                  frames, secs, frames / secs, worst * 1000.0, game_can_fps);
+        start = now;
+        frames = 0;
+        worst = 0;
+    }
+}
+
 static VkResult VKAPI_CALL b_vkQueuePresentKHR(VkQueue q, const VkPresentInfoKHR *info) {
     static PFN_vkQueuePresentKHR f;
     static unsigned long presents;
@@ -1533,6 +1558,7 @@ static VkResult VKAPI_CALL b_vkQueuePresentKHR(VkQueue q, const VkPresentInfoKHR
         droid_startup_frame("Vulkan");
         vk_platform_presented();
     }
+    if (r == VK_SUCCESS) fps_stats_note(pace_now());
     if (c && !idle_on) idle_start(c); // (also for a new swapchain)
     pace_returned();
     return r;
