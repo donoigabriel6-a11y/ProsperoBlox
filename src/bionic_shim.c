@@ -131,6 +131,7 @@ typedef struct {
     uint64_t last; // su ultimo uso (se desocupa el menos reciente cuando todas estan llenas)
     int fd1;     // el descriptor que se dio con fileno, + 1 (0: ninguno)
     int keep;    // never pushed out: its bytes are on no disk yet (a download file, or one pending)
+    int asset;   // a read-only app asset (the APK's bytes: the console's reads took 396-568 ms)
     int pending; // renamed to a place outside the memory: mc_writer puts it on the disk
     unsigned gen; // changes when it is renamed, opened to write or deleted (the writer's check)
 } memfile;
@@ -242,13 +243,16 @@ static int mc_fd_make(memfile *m) {
 // is put on the disk by a thread of ours (mc_writer) - read from memory until it is there. A file
 // whose bytes are on no disk yet is never pushed out of the table; past MC_KEEP_BYTES, the disk.
 #define MC_KEEP_BYTES (512ull << 20)
-static int mc_scope(const char *disk) { // 1: cache/wob (as before), 2: a download file
+static int mc_scope(const char *disk) { // 1: cache/wob (as before), 2: a download file, 3: written in place, 4: an app asset
     if (!disk) return 0;
     if (strstr(disk, "/cache/wob/")) return 1;
     static int rbx = -1;
     if (rbx < 0) rbx = droid_game_in("com.roblox.") != 0;
     if (!rbx) return 0;
     if (strstr(disk, "/cache/http-wob/")) return 2;
+    // Roblox's HTTP cache (cache/http/RBX<hex>): a 178 ms write measured; written in place and put
+    // on the disk behind the game (scope 3), read from memory meanwhile
+    if (strstr(disk, "/cache/http/")) return 3;
     const char *b = strrchr(disk, '/');
     if (b && strstr(disk, "/cache/rbx-storage/") && !strncmp(b + 1, "tmp-", 4)) return 2;
     // its settings: GlobalBasicSettings_13.xml is written as <name>.RBX<hex>.tmp and renamed (952 ms,
@@ -256,6 +260,9 @@ static int mc_scope(const char *disk) { // 1: cache/wob (as before), 2: a downlo
     const size_t l = strlen(disk);
     if (strstr(disk, "/files/appData/") && l > 4 && !strcmp(disk + l - 4, ".tmp")) return 2;
     if (l > 16 && !strcmp(disk + l - 16, "/appStorage.json") && strstr(disk, "/files/appData/")) return 3;
+    // the app's own assets (fonts, JSON configs) are read-only and come from the APK: in memory,
+    // not the console's disk (a font read took 396 ms, families/Roboto.json 568 ms during a join)
+    if (strstr(disk, "/app_assets/")) return 4;
     return 0;
 }
 // an entry by its path, or by its file name for the kept ones (the path may have gone through
@@ -285,7 +292,7 @@ static void mc_free_locked(memfile *m) {
     free(m->name);
     m->buf = NULL;
     m->name = NULL;
-    m->used = m->keep = m->pending = 0;
+    m->used = m->keep = m->asset = m->pending = 0;
     m->gen++;
     m->len = m->cap = m->pos = 0;
 }
@@ -378,7 +385,7 @@ static void mc_writer_kick_locked(void) {
 int mc_stat(const char *path, int64_t *size) {
     pthread_mutex_lock(&mc_lock);
     memfile *m = mc_find_locked(path);
-    const int there = m && (m->keep || mc_scope(path) == 1);
+    const int there = m && (m->keep || m->asset || mc_scope(path) == 1);
     if (there && size) *size = (int64_t)m->len;
     pthread_mutex_unlock(&mc_lock);
     return there;
@@ -413,7 +420,7 @@ int mc_rename(const char *from, const char *to) {
 int mc_read_fd(const char *path) {
     pthread_mutex_lock(&mc_lock);
     memfile *m = mc_find_locked(path);
-    if (!m || !m->keep) {
+    if (!m || !(m->keep || m->asset)) {
         pthread_mutex_unlock(&mc_lock);
         return -2;
     }
@@ -436,12 +443,94 @@ int mc_read_fd(const char *path) {
     return fd;
 }
 
+// ---- la app en memoria: sus app_assets del APK -----------------------------------------
+// Roblox abre sus fuentes y JSON de app_assets con fopen. En la consola un fopen de
+// content/fonts/ComicNeue-Angular-Bold.ttf tardo 396 ms y families/Roboto.json 568 ms (el log),
+// en el hilo del juego: una pausa visible al entrar. Los bytes son los del APK, que ya esta
+// abierto: se leen una vez a la memoria y cada fopen despues solo da el puntero. Solo los
+// ficheros pequenos de texto y fuentes: las texturas (.tex, .ktx) las reescribe
+// rbx_ktx_etc1_to_bc1 y no son las del APK.
+void *apk_load(const char *name, size_t *size); // apk.c
+#define MC_ASSET_MAX (8u << 20)
+#define MC_ASSET_BYTES (256ull << 20) // (fonts and configs: a few MB; a Lua tree stays well under this)
+static size_t mc_asset_bytes_locked(void) {
+    size_t t = 0;
+    for (int i = 0; mc_block && i < MC_MAX; i++)
+        if (mc_block[i].used && mc_block[i].asset) t += mc_block[i].cap;
+    return t;
+}
+static int mc_asset_ext(const char *rel) {
+    const char *dot = strrchr(rel, '.');
+    if (!dot) return 0;
+    static const char *const exts[] = { ".json", ".ttf", ".otf", ".fnt", ".xml", ".txt", ".lua",
+                                        ".luau", ".csv", ".yaml", ".yml", ".ini", ".cfg", ".properties" };
+    for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++)
+        if (!strcasecmp(dot, exts[i])) return 1;
+    return 0;
+}
+// un app_asset en memoria (su FILE), o NULL: que lo abra el disco
+static FILE *mc_asset_open(const char *disk) {
+    pthread_mutex_lock(&mc_lock);
+    if (!mc_block) mc_block = calloc(MC_MAX, sizeof *mc_block);
+    memfile *m = mc_block ? mc_slot_locked(disk) : NULL;
+    if (!m) {
+        const char *at = mc_block ? strstr(disk, "/app_assets/") : NULL;
+        const char *rel = at ? at + strlen("/app_assets/") : NULL;
+        if (!rel || !mc_asset_ext(rel)) {
+            pthread_mutex_unlock(&mc_lock);
+            return NULL;
+        }
+        char name[900];
+        snprintf(name, sizeof(name), "assets/%s", rel);
+        size_t len = 0;
+        void *data = apk_load(name, &len); // (the archive is open: no console disk)
+        if (!data || len > MC_ASSET_MAX || mc_asset_bytes_locked() + len > MC_ASSET_BYTES) {
+            pthread_mutex_unlock(&mc_lock);
+            free(data);
+            return NULL;
+        }
+        memfile *oldest = NULL; // free, or the least recent one that is not waiting for the disk
+        for (int i = 0; i < MC_MAX; i++) {
+            if (!mc_block[i].used) { oldest = &mc_block[i]; break; }
+            if (mc_block[i].keep) continue;
+            if (!oldest || mc_block[i].last < oldest->last) oldest = &mc_block[i];
+        }
+        if (!oldest) {
+            pthread_mutex_unlock(&mc_lock);
+            free(data);
+            return NULL;
+        }
+        m = oldest;
+        if (m->used) mc_free_locked(m);
+        m->used = 1;
+        m->asset = 1;
+        m->buf = data;
+        m->len = m->cap = len;
+        m->name = strdup(disk);
+        m->last = ++mc_clock;
+        if (!m->name) {
+            mc_free_locked(m);
+            pthread_mutex_unlock(&mc_lock);
+            return NULL;
+        }
+        static int told;
+        if (told++ < 4) droid_log("mc: app asset %s en memoria (%zu bytes, del APK)", disk, m->len);
+    }
+    m->pos = 0;
+    m->eof = m->err = 0;
+    m->ungot = -1;
+    m->last = ++mc_clock;
+    pthread_mutex_unlock(&mc_lock);
+    return (FILE *)m;
+}
+
 // El cache de ruido: 1: su FILE (nuestro, en el monticulo); 0: que lo abra el disco.
 static FILE *mc_open(const char *disk, const char *mode) {
     if (!mode || (mode[0] == 'r' && strchr(mode, '+'))) return NULL; // lectura y escritura: al disco
     int wr = strchr(mode, 'w') != NULL || strchr(mode, 'a') != NULL;
     if (!wr && mode[0] != 'r') return NULL;
     const int sc = mc_scope(disk);
+    if (sc == 4) return wr ? NULL : mc_asset_open(disk); // (app_assets: del APK a la memoria)
     pthread_mutex_lock(&mc_lock);
     if (!mc_block) mc_block = calloc(MC_MAX, sizeof *mc_block);
     memfile *m = mc_block ? (sc == 1 ? mc_slot_locked(disk) : mc_find_locked(disk)) : NULL;
