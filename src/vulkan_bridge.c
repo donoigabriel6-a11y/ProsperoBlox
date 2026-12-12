@@ -11,12 +11,14 @@
 //   - vkGet*ProcAddr: ARM thunks for the host's commands.
 // On unless the game's settings say GLES: the game then falls back to GLES.
 
+#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -44,6 +46,18 @@ int vk_bridge_enabled(void) {
         // the game's settings: auto and Vulkan on (GLES when asked; DROID_GLES=1 on the PC)
         on = !renderer_gles() && !getenv("DROID_GLES");
         if (on) {
+            // RADV's compiled shaders on disk, as the GL bridge keeps the GL driver's
+            // (PS5_SHADER_CACHE_DIR): the first launch compiles a shader, later ones load
+            // it, so loading and first-time-in-view hitches shrink. Mesa reads this when
+            // the device is made, after this.
+            if (!getenv("MESA_SHADER_CACHE_DIR")) {
+                static char cache[300];
+                snprintf(cache, sizeof cache, "%s/shader_cache", game_dir);
+                if (mkdir(cache, 0777) == 0 || errno == EEXIST) {
+                    setenv("MESA_SHADER_CACHE_DIR", cache, 1);
+                    droid_log("vulkan: the driver's shader cache in %s", cache);
+                }
+            }
             // (no RADV_DEBUG=info: its GPU report calls readlink, which a title doesn't have)
             host_gipa = vk_platform_gipa();
             if (!host_gipa) on = 0;
