@@ -25,6 +25,7 @@
 #include "overlay_art.h"
 #include "overlay_stats.h"
 #include "quick_menu.h"
+#include "ui_sound.h"
 #include "dpad_grid.h"
 #include <ps5_opengl_display_modes.h>
 
@@ -1522,6 +1523,7 @@ static EGLBoolean b_eglSwapBuffers(EGLDisplay dpy, EGLSurface s) {
     if (frames == 1) {
         screen_ready(dpy);
         droid_startup_frame("OpenGL ES, android");
+        ui_sound_music_fade_out(3.0f); // the title's theme gives way to the game's first frame
         void arm_prof_start(void); // arm_cpu.cpp: ArmProf, when tools.txt has it (for every GL game)
         arm_prof_start();
     }

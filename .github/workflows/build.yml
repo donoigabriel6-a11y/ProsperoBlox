@@ -239,8 +239,22 @@ jobs:
           bash tools/make_release.sh release
           test -f release/PPSA26384/single_game.txt
           test -f release/PPSA26384/game/README.txt
+          test -s release/PPSA26384/splash.png
+          test -s release/PPSA26384/assets/theme.mp3
+          test -s release/PPSA26384/sce_sys/icon0.png
+          test -s release/PPSA26384/sce_sys/pic0.dds
+          test -s release/PPSA26384/sce_sys/pic1.dds
           test "$(cat release/PPSA26384/single_game.txt)" = "com.roblox.client"
-          python3 -c 'import json; p=json.load(open("release/PPSA26384/sce_sys/param.json")); assert p["titleId"]=="PPSA26384"; assert p["localizedParameters"]["en-US"]["titleName"]=="Roblox"; print("Roblox app:", p["titleId"], p["contentId"])'
+          python3 - <<'EOF'
+          import zipfile
+          with zipfile.ZipFile("release/PPSA26384.zip") as z:
+              names = set(z.namelist())
+          for name in ("PPSA26384/single_game.txt", "PPSA26384/splash.png", "PPSA26384/assets/theme.mp3",
+                       "PPSA26384/sce_sys/icon0.png", "PPSA26384/sce_sys/pic0.dds", "PPSA26384/sce_sys/pic1.dds"):
+              assert name in names, name
+          print("Roblox app zip: splash, theme and art present")
+          EOF
+          python3 -c 'import json; p=json.load(open("release/PPSA26384/sce_sys/param.json")); assert p["titleId"]=="PPSA26384"; assert p["localizedParameters"]["en-US"]["titleName"]=="Roblox"; print("Roblox app:", p["titleId"], p["contentId"], p["contentVersion"])'
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

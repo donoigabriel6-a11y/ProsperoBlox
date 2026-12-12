@@ -18,6 +18,7 @@
 #include "ui_sounds_data.h"
 
 #define MINIMP3_IMPLEMENTATION
+#define MINIMP3_NO_STDIO // the theme is read into memory: no mmap of /app0, no stdio in minimp3
 #include "minimp3_ex.h"
 
 int sceAudioOutInit(void);
@@ -56,8 +57,23 @@ static int64_t music_ms(void) {
 }
 
 static int16_t *music_decode(const char *path, int *frames_out) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    const long file_size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *file = file_size > 0 ? malloc((size_t)file_size) : NULL;
+    if (!file || fread(file, 1, (size_t)file_size, f) != (size_t)file_size) {
+        free(file);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
     mp3dec_ex_t dec;
-    if (mp3dec_ex_open(&dec, path, MP3D_SEEK_TO_SAMPLE) != 0) return NULL;
+    if (mp3dec_ex_open_buf(&dec, file, (size_t)file_size, MP3D_SEEK_TO_SAMPLE) != 0) {
+        free(file);
+        return NULL;
+    }
     const int ch = dec.info.channels >= 1 && dec.info.channels <= 2 ? dec.info.channels : 2;
     const int rate = dec.info.hz >= 8000 ? dec.info.hz : 44100;
     int16_t *raw = NULL;
@@ -88,6 +104,7 @@ static int16_t *music_decode(const char *path, int *frames_out) {
     }
     if (got < (size_t)ch) {
         free(raw);
+        free(file);
         mp3dec_ex_close(&dec);
         return NULL;
     }
@@ -96,6 +113,7 @@ static int16_t *music_decode(const char *path, int *frames_out) {
     int16_t *out = malloc((size_t)out_frames * 2 * sizeof(int16_t));
     if (!out) {
         free(raw);
+        free(file);
         mp3dec_ex_close(&dec);
         return NULL;
     }
@@ -112,6 +130,7 @@ static int16_t *music_decode(const char *path, int *frames_out) {
         }
     }
     free(raw);
+    free(file);
     mp3dec_ex_close(&dec);
     *frames_out = out_frames;
     return out;

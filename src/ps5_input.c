@@ -227,7 +227,8 @@ static void mouse_poll(const ps5_input_handlers *h) {
     for (int i = 0; i < MICE; i++) {
         if (mice[i] < 0) continue;
         mouse_record records[16];
-        const int count = sceMouseRead(mice[i], records, 16);
+        int count = sceMouseRead(mice[i], records, 16);
+        if (count > 16) count = 16; // (never more than asked; a bad return can't walk past the array)
         for (int n = 0; n < count; n++) {
             const mouse_record *r = &records[n];
             // no new state in this record (the pad's own reports come this way too)
