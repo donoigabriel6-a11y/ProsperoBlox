@@ -1,0 +1,90 @@
+name: Build PS5 RADV
+
+# Builds the release RADV archive once (Mesa 26.2 + the PS5 winsys from
+# Mihawk-99/PS5_Mesa) and uploads it. The app workflow then links it, so the
+# engine runs games on Vulkan instead of OpenGL ES.
+#
+# This is the heavy step: Mesa's RADV is a full C/C++ compiler and driver, so
+# the job gets six hours and runs only when this file changes or when started
+# by hand. Bump the pins below to move to a newer driver.
+on:
+  push:
+    paths:
+      - .github/workflows/radv.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: radv-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    env:
+      PS5_VULKAN_COMMIT: 7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc
+      PS5_MESA_COMMIT: 1ba9874f478657ccf6da72ce55f0260164cc0bd0
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          # Mesa's host shader compiler (mesa_clc, vtn_bindgen2) needs LLVM,
+          # Clang, libclc, SPIRV-Tools and SPIRV-LLVM-Translator. RADV itself
+          # is cross-built with the payload SDK's clang, so no host compiler
+          # of a particular version is involved there.
+          sudo apt-get install -y \
+            clang-18 lld-18 llvm-18 libclang-18-dev libclang-rt-18-dev \
+            libclc-18-dev libllvmspirvlib-18-dev \
+            spirv-tools-dev spirv-tools-headers spirv-headers \
+            ninja-build pkg-config bison flex \
+            python3 python3-pip python3-mako python3-yaml python3-packaging \
+            git curl wget tar unzip rsync zlib1g-dev libelf-dev libdrm-dev
+          # Ubuntu 24.04 ships Meson 1.3; Mesa 26.2 requires >= 1.4.
+          python3 -m pip install --user --break-system-packages "meson>=1.4"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Set up the PS5 toolchain
+        run: |
+          git init /opt/ps5-vulkan
+          git -C /opt/ps5-vulkan remote add origin https://github.com/Mihawk-99/PS5_Vulkan.git
+          git -C /opt/ps5-vulkan fetch --depth 1 origin "$PS5_VULKAN_COMMIT"
+          git -C /opt/ps5-vulkan checkout --detach FETCH_HEAD
+          git clone https://github.com/Mihawk-99/PS5_PayloadSDK.git /opt/PS5_PayloadSDK
+          PS5_PAYLOAD_SDK_FORK=/opt/PS5_PayloadSDK \
+            bash /opt/ps5-vulkan/tools/setup-native-dependencies.sh
+
+      - name: Fetch the pinned Mesa fork
+        run: |
+          git init /opt/PS5_Mesa
+          git -C /opt/PS5_Mesa remote add origin https://github.com/mihawk-99/PS5_Mesa.git
+          git -C /opt/PS5_Mesa fetch --depth 1 origin "$PS5_MESA_COMMIT"
+          git -C /opt/PS5_Mesa checkout --detach FETCH_HEAD
+
+      - name: Build RADV (release: no assertions or NIR validation)
+        run: |
+          cd /opt/ps5-vulkan
+          PS5_MESA_FORK=/opt/PS5_Mesa bash tools/build-radv.sh release
+
+      - name: Collect the archive
+        run: |
+          mkdir -p radv-out
+          cp /opt/ps5-vulkan/.deps/native/radv-release/lib/libvulkan_radeon.ps5.a radv-out/
+          cp /opt/ps5-vulkan/.deps/native/radv-release/PROVENANCE.txt radv-out/
+          sha256sum radv-out/libvulkan_radeon.ps5.a > radv-out/SHA256SUMS
+          ls -lh radv-out
+
+      - name: Upload the driver
+        uses: actions/upload-artifact@v4
+        with:
+          name: radv-release
+          path: radv-out/
+          compression-level: 0
+          retention-days: 90
