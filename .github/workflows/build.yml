@@ -81,21 +81,14 @@ jobs:
 
       - name: Set up ps5-opengl SDK
         run: |
-          # Download ps5-opengl SDK 1.0.2 (latest release)
-          PS5_OPENG_URL="https://github.com/darkxex/ps5-opengl/releases/download/v1.0.2/ps5-opengl-sdk-1.0.2.tar.gz"
+          # Download ps5-opengl SDK
+          PS5_OPENG_URL="https://github.com/darkxex/ps5-opengl/releases/latest/download/ps5-opengl-sdk-1.0.0.tar.gz"
           mkdir -p /opt
-          wget "$PS5_OPENG_URL" -O /tmp/ps5-opengl.tar.gz
+          wget -q "$PS5_OPENG_URL" -O /tmp/ps5-opengl.tar.gz
           tar -xzf /tmp/ps5-opengl.tar.gz -C /opt/
-          # The SDK archive contains an 'sdk' subdirectory at its top level
-          if [ -d /opt/sdk ]; then
-            PS5_OPENGL_DIR="/opt/sdk"
-          else
-            PS5_OPENGL_DIR=$(find /opt -maxdepth 2 -type d -name 'ps5-opengl-sdk*' | head -1)
-            [ -z "$PS5_OPENGL_DIR" ] && PS5_OPENGL_DIR=$(find /opt -maxdepth 2 -type d -name 'sdk' | head -1)
-          fi
+          PS5_OPENGL_DIR=$(find /opt -maxdepth 1 -type d -name 'ps5-opengl-sdk-1.0.0' | head -1)
           echo "PS5_OPENGL_PREFIX=$PS5_OPENGL_DIR" >> $GITHUB_ENV
           echo "ps5-opengl SDK installed at: $PS5_OPENGL_DIR"
-          ls -la "$PS5_OPENGL_DIR"
 
       - name: Set up FFmpeg for PS5
         run: |
@@ -112,9 +105,7 @@ jobs:
 
       - name: Set up astc-encoder
         run: |
-          git clone --depth 1 https://github.com/ARM-software/astc-encoder.git /opt/astc-encoder
-          cd /opt/astc-encoder
-          git checkout 4.8.0
+          git clone --depth 1 --branch 4.8.0 https://github.com/ARM-software/astc-encoder.git /opt/astc-encoder
           echo "astc-encoder source cloned (tag 4.8.0)"
 
       - name: Set up ANGLE (optional, OpenGL ES on Vulkan)
@@ -141,11 +132,11 @@ jobs:
 
       - name: Build the PS5 engine title
         run: |
-          cd "$GITHUB_WORKSPACE"
+          cd /roblox-ps5
           # Build the title using build-title.sh
           PS5_VULKAN=/opt/ps5-vulkan \
           PS5_PAYLOAD_SDK="/opt/ps5-vulkan/.deps/native/ps5-payload-sdk" \
-          PS5_OPENGL_PREFIX="$PS5_OPENGL_PREFIX" \
+          PS5_OPENGL_PREFIX=/opt/ps5-opengl-sdk \
           ANDROID_NDK=$ANDROID_NDK \
           DYNARMIC_SRC=/opt/dynarmic \
           ASTC_SRC=/opt/astc-encoder \
@@ -155,21 +146,15 @@ jobs:
 
       - name: Create game app folder
         run: |
-          cd "$GITHUB_WORKSPACE"
-          # Create the app using make_app.py if a game is configured;
-          # otherwise the engine build itself (dist/PPSA00000) is the deliverable
-          if [ -d games ] && [ -n "$(ls -A games 2>/dev/null)" ]; then
-            GAME_DIR=$(find games -maxdepth 1 -mindepth 1 -type d | head -1)
-            if [ -n "$GAME_DIR" ]; then
-              python3 tools/make_app.py "$GAME_DIR" --engine dist/PPSA00000 2>&1 || echo "make_app.py failed, using engine build directly"
-            fi
-          else
-            echo "No game configured in games/ - delivering engine build (dist/PPSA00000)"
-          fi
+          cd /roblox-ps5
+          # Create the app using make_app.py
+          # This requires a game.json - using a placeholder
+          python3 tools/make_app.py games/placeholder --engine dist/PPSA00000 \
+            --out dist 2>&1 || echo "make_app.py needs game setup"
 
       - name: Create release zip
         run: |
-          cd "$GITHUB_WORKSPACE"
+          cd /roblox-ps5
           # Use make_release.sh to create the zip
           DIST=dist/PPSA00000 bash tools/make_release.sh release
           echo "Release zip created"
