@@ -162,7 +162,11 @@ if [[ -f $radv_src ]]; then
     radv_inputs=(-u vk_icdGetInstanceProcAddr)
 else
     echo "==> RADV not built: Vulkan off, OpenGL ES only"
-    "$sdk/bin/prospero-ar" rcs "$work/empty-radv.a"
+    # The link recipe wants an archive to link whole; the archive tool refuses
+    # an empty one, so a one-object archive stands in for RADV.
+    : > "$work/empty-radv.c"
+    cc -x c -O2 -c "$work/empty-radv.c" -o "$work/empty-radv.o"
+    "$sdk/bin/prospero-ar" rcs "$work/empty-radv.a" "$work/empty-radv.o"
     radv_archive=$work/empty-radv.a
 fi
 # shellcheck source=/dev/null
