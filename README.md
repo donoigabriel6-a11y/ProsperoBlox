@@ -1,4 +1,25 @@
-# Porting a game
+# Roblox on PS5
+
+This repository builds the **Roblox** PS5 title `PPSA26384`: Hydroid (the Android game engine
+for the PS5) configured with Roblox's title id, icon and `single_game.txt`
+(`com.roblox.client`), so the app starts Roblox directly instead of a launcher.
+
+**It does not include Roblox.** You supply your own arm64 Roblox XAPK/APK.
+
+## Install
+
+1. Download the `ps5-roblox-app` artifact from **Actions → Build PS5 Roblox App** (or build it
+   locally with `bash tools/build-local.sh` and use `dist/PPSA26384`).
+2. Copy `PPSA26384` to `/data/homebrew/PPSA26384` on the console (FTP).
+3. Put your Roblox XAPK/APK in `/data/hydroid/games/` (create it if needed). The file name does
+   not matter; with several versions there, the newest is used.
+4. Start **Roblox** from the home screen.
+
+Keep the game file in `/data/hydroid/games/`, not in the app's own folder: updating the app
+replaces its folder. Roblox's data (login, settings, cache) lives in `/data/android-fast/games/`
+and survives updates.
+
+## Porting a game
 
 Hydroid runs a game's own 64-bit ARM code on the PS5 (dynarmic) and answers the Android calls
 it makes: the C library, OpenGL ES / Vulkan, audio, input, files, network, and the game's Java

@@ -3,3 +3,6 @@
 # \r in a `\` continuation as part of the token and fails.
 *.sh text eol=lf
 *.py text eol=lf
+# Roblox's one-game marker (com.roblox.client): a tool that compares the
+# first line byte for byte must see the same file on Windows and Linux.
+single_game.txt text eol=lf

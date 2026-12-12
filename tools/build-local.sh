@@ -196,5 +196,14 @@ bash title/build-title.sh
 
 title=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["titleId"])' \
     "$repo/title/sce_sys/param.json")
-say "Done: $repo/dist/$title"
-say "Copy that folder to the console's /data/homebrew/ (FTP)."
+say "Engine built: $repo/dist/$title"
+
+# 9. The Roblox app: the engine plus this repository's root sce_sys/
+#    (PPSA26384, Roblox's name and art) and single_game.txt
+#    (com.roblox.client). The game itself is the user's own XAPK.
+say "Packing the Roblox app"
+bash "$repo/tools/make_release.sh" "$repo/dist"
+id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["titleId"])' \
+    "$repo/sce_sys/param.json")
+say "Done: $repo/dist/$id (zip: $repo/dist/$id.zip)"
+say "Copy that folder to the console's /data/homebrew/ (FTP), and put the Roblox XAPK in /data/hydroid/games/."

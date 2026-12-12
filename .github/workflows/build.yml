@@ -1,4 +1,4 @@
-name: Build PS5 Hydroid App
+name: Build PS5 Roblox App
 
 on:
   push:
@@ -228,22 +228,23 @@ jobs:
           export SKIP_FFMPEG=1
           bash title/build-title.sh
 
-      - name: Create release zip
+      - name: Create the Roblox app
         run: |
           cd "$GITHUB_WORKSPACE"
-          # The engine is built from title/sce_sys/param.json (the root
-          # sce_sys/param.json belongs to a game app and has a different id).
-          DIST=dist/$(python3 -c 'import json; print(json.load(open("title/sce_sys/param.json"))["titleId"])')
-          if [ ! -d "$DIST" ]; then
-            echo "the built app is missing: $DIST" >&2
-            exit 1
-          fi
-          mkdir -p release
-          zip -r release/ps5-hydroid-app.zip "$DIST"
+          # title/build-title.sh builds the engine as PPSA00000.
+          # tools/make_release.sh packs it as the Roblox title: the root
+          # sce_sys/ (PPSA26384, Roblox's name and art) and single_game.txt
+          # (com.roblox.client), so the app starts Roblox, not a launcher.
+          # The game itself (the user's own XAPK) is not included.
+          bash tools/make_release.sh release
+          test -f release/PPSA26384/single_game.txt
+          test -f release/PPSA26384/game/README.txt
+          test "$(cat release/PPSA26384/single_game.txt)" = "com.roblox.client"
+          python3 -c 'import json; p=json.load(open("release/PPSA26384/sce_sys/param.json")); assert p["titleId"]=="PPSA26384"; assert p["localizedParameters"]["en-US"]["titleName"]=="Roblox"; print("Roblox app:", p["titleId"], p["contentId"])'
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ps5-hydroid-app
+          name: ps5-roblox-app
           path: release/*.zip
           retention-days: 30
