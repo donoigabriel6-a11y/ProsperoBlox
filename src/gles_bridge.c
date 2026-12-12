@@ -2544,6 +2544,7 @@ static EGLBoolean a_eglSwapBuffers(EGLDisplay dpy, EGLSurface s) {
     if (frames == 1) {
         droid_startup_frame("OpenGL ES, ANGLE");
         droid_screen_ready(); // the Choreographer on the video-out port's vblank (as Vulkan games)
+        ui_sound_music_fade_out(3.0f); // the title's theme gives way to the game's first frame
         a_get_string_fn gs = (a_get_string_fn)angle_resolve("glGetString");
         if (gs) droid_log("gl: ANGLE: %s / %s", (const char *)gs(GL_RENDERER), (const char *)gs(GL_VERSION));
     }
