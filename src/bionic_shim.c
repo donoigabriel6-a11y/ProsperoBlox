@@ -132,6 +132,7 @@ typedef struct {
     int fd1;     // el descriptor que se dio con fileno, + 1 (0: ninguno)
     int keep;    // never pushed out: its bytes are on no disk yet (a download file, or one pending)
     int asset;   // a read-only app asset (the APK's bytes: the console's reads took 396-568 ms)
+    int refs;    // open FILE streams on it (a second open of an asset goes to the disk meanwhile)
     int pending; // renamed to a place outside the memory: mc_writer puts it on the disk
     unsigned gen; // changes when it is renamed, opened to write or deleted (the writer's check)
 } memfile;
@@ -292,7 +293,7 @@ static void mc_free_locked(memfile *m) {
     free(m->name);
     m->buf = NULL;
     m->name = NULL;
-    m->used = m->keep = m->asset = m->pending = 0;
+    m->used = m->keep = m->asset = m->refs = m->pending = 0;
     m->gen++;
     m->len = m->cap = m->pos = 0;
 }
@@ -483,6 +484,10 @@ static FILE *mc_asset_open(const char *disk) {
     pthread_mutex_lock(&mc_lock);
     if (!mc_block) mc_block = calloc(MC_MAX, sizeof *mc_block);
     memfile *m = mc_block ? mc_slot_locked(disk) : NULL;
+    if (m && m->refs) { // (ya abierto por otro: que este lo lea del disco; no comparten la posicion)
+        pthread_mutex_unlock(&mc_lock);
+        return NULL;
+    }
     if (!m) {
         const char *at = mc_block ? strstr(disk, "/app_assets/") : NULL;
         const char *rel = at ? at + strlen("/app_assets/") : NULL;
@@ -499,10 +504,10 @@ static FILE *mc_asset_open(const char *disk) {
             free(data);
             return NULL;
         }
-        memfile *oldest = NULL; // free, or the least recent one that is not waiting for the disk
+        memfile *oldest = NULL; // free, or the least recent one that is not open
         for (int i = 0; i < MC_MAX; i++) {
             if (!mc_block[i].used) { oldest = &mc_block[i]; break; }
-            if (mc_block[i].keep) continue;
+            if (mc_block[i].keep || mc_block[i].refs) continue;
             if (!oldest || mc_block[i].last < oldest->last) oldest = &mc_block[i];
         }
         if (!oldest) {
@@ -514,6 +519,7 @@ static FILE *mc_asset_open(const char *disk) {
         if (m->used) mc_free_locked(m);
         m->used = 1;
         m->asset = 1;
+        m->refs = 1;
         m->buf = data;
         m->len = m->cap = len;
         m->name = strdup(disk);
@@ -525,6 +531,8 @@ static FILE *mc_asset_open(const char *disk) {
         }
         static int told;
         if (told++ < 4) droid_log("mc: app asset %s en memoria (%zu bytes, del APK)", disk, m->len);
+    } else {
+        m->refs = 1;
     }
     m->pos = 0;
     m->eof = m->err = 0;
@@ -562,7 +570,7 @@ static FILE *mc_open(const char *disk, const char *mode) {
         memfile *oldest = NULL;
         for (int i = 0; i < MC_MAX; i++) {
             if (!mc_block[i].used) { oldest = &mc_block[i]; break; }
-            if (mc_block[i].keep) continue;
+            if (mc_block[i].keep || mc_block[i].refs) continue;
             if (!oldest || mc_block[i].last < oldest->last) oldest = &mc_block[i];
         }
         m = oldest;
@@ -1144,6 +1152,7 @@ static int b_fclose(FILE *f) {
             }
         }
         mc_fd_close_locked(m);
+        if (m->asset) m->refs = 0; // (su FILE ya no se usa: otro abre puede servirse de la memoria)
         if (m->writing && m->keep && mc_scope(m->name) == 3) { // written in place (appStorage.json): to the disk behind
             m->pending = 1;
             m->gen++;
