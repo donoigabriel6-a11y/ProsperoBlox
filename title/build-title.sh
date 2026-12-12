@@ -173,6 +173,7 @@ for item in "${radv_link_inputs[@]}"; do # RADV whole (its dispatch tables name 
     inputs+=("$item")
 done
 inputs+=("${radv_inputs[@]}")
+link_status=0
 "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --error-limit=0 \
     --eh-frame-hdr --no-dynamic-linker -z nodynamic-undefined-weak "${radv_link_flags[@]}" \
     --wrap=sceVideoOutOpen --wrap=sceVideoOutSetFlipRate \
@@ -188,8 +189,9 @@ inputs+=("${radv_inputs[@]}")
     "$mbedtls_lib" "${ffmpeg_libs[@]}" "${angle_inputs[@]}" --end-group \
     "${gl_inputs[@]}" \
     "${inputs[@]}" \
-    --as-needed "$sdk"/target/lib/*.so 2>&1 | tee "$work/link.log" | grep -E "error|warning" | head -40
-[[ ${PIPESTATUS[0]} -eq 0 && -f $work/llvm-pie.elf ]] || { echo "link failed: $work/link.log" >&2; exit 1; }
+    --as-needed "$sdk"/target/lib/*.so > "$work/link.log" 2>&1 || link_status=$?
+grep -E "error|warning" "$work/link.log" | head -40 || true
+[[ $link_status -eq 0 && -f $work/llvm-pie.elf ]] || { echo "link failed: $work/link.log" >&2; exit 1; }
 
 "$tool" link --in "$work/llvm-pie.elf" --out "$work/eboot.elf" \
     --stub-dir "$sdk/target/lib" "${gl_stubs[@]}" --module-sdk 0x02000009 \
