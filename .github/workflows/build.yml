@@ -60,14 +60,21 @@ jobs:
           wget -q "$PS5_OPENGL_URL" -O /tmp/ps5-opengl.tar.gz
           tar -xzf /tmp/ps5-opengl.tar.gz -C /opt/ps5-opengl-sdk-raw --strip-components=1
 
-          # Reconstruct the older SDK layout expected by the tools
+          # Reconstruct the older SDK layout expected by the tools.
+          # The v1.0.2 tarball may not ship every directory (e.g. third_party),
+          # so only copy what actually exists instead of failing the build.
           mkdir -p /opt/ps5-opengl-sdk/sdk
-          cp -r /opt/ps5-opengl-sdk-raw/sdk/* /opt/ps5-opengl-sdk/sdk/
-          cp -r /opt/ps5-opengl-sdk-raw/third_party /opt/ps5-opengl-sdk/
-          cp -r /opt/ps5-opengl-sdk-raw/toolchain /opt/ps5-opengl-sdk/
-          cp -r /opt/ps5-opengl-sdk-raw/src /opt/ps5-opengl-sdk/
-          cp -r /opt/ps5-opengl-sdk-raw/tools /opt/ps5-opengl-sdk/
-          cp /opt/ps5-opengl-sdk-raw/dependencies.json /opt/ps5-opengl-sdk/
+          if [ -d /opt/ps5-opengl-sdk-raw/sdk ]; then
+            cp -r /opt/ps5-opengl-sdk-raw/sdk/* /opt/ps5-opengl-sdk/sdk/
+          fi
+          for d in third_party toolchain src tools; do
+            if [ -d "/opt/ps5-opengl-sdk-raw/$d" ]; then
+              cp -r "/opt/ps5-opengl-sdk-raw/$d" /opt/ps5-opengl-sdk/
+            fi
+          done
+          if [ -f /opt/ps5-opengl-sdk-raw/dependencies.json ]; then
+            cp /opt/ps5-opengl-sdk-raw/dependencies.json /opt/ps5-opengl-sdk/
+          fi
 
       - name: Set up Android NDK
         run: |
