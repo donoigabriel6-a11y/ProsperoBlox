@@ -28,6 +28,7 @@
 #include "java_layer.h"
 #include "jni_impl.h"
 #include "native_activity.h"
+#include "ps5_input.h"
 
 #define GAMEACTIVITY_GAMES "com.king.candycrushsaga"
 #define GA "Java_com_google_androidgamesdk_GameActivity_"
@@ -226,8 +227,8 @@ static struct { int down; float x, y; } slot[SLOTS];
 static int64_t touch_down_ms;
 static uint64_t touch_fn; // onTouchEventNative's ARM address
 // Roblox: NativeInputInterface natives (guest addresses; 0 until rbx_boot found them)
-static uint64_t rbx_in_touch_fn, rbx_in_mmove_fn, rbx_in_mbtn_fn;
-static void *rbx_in_cls;
+static uint64_t rbx_in_touch_fn, rbx_in_mmove_fn, rbx_in_mbtn_fn, rbx_in_wheel_fn, rbx_in_key_fn;
+static void *rbx_in_cls, *rbx_in_key_cls;
 static float rbx_mx = -1, rbx_my = -1;
 static void rbx_call(uint64_t fn, const uint64_t *x, int nx, const float *f, int nf) {
     int ok = 0;
@@ -449,6 +450,158 @@ static void ga_cursor_hold(void) {
     }
 }
 static void ga_km_finger(int id, int down, float x, float y) { touch(4 + id, down, x, y); } // the keymap's
+
+// ---- the console's own keyboard and mouse (ps5_input.c): Roblox's NativeInputInterface /
+// NativeGLInterface take them as Android's do - a key's HID usage becomes a KeyEvent
+// keycode, a mouse's counts become its x, y and deltas. The pad keeps its own path.
+static int rbx_android_key(unsigned u) {
+    if (u >= 0x04 && u <= 0x1d) return 29 + (int)(u - 0x04); // A..Z: KEYCODE_A (29)
+    if (u >= 0x1e && u <= 0x26) return 8 + (int)(u - 0x1e);  // 1..9: KEYCODE_1 (8)
+    if (u >= 0x3a && u <= 0x45) return 131 + (int)(u - 0x3a); // F1..F12
+    if (u >= 0x59 && u <= 0x61) return 145 + (int)(u - 0x59); // keypad 1..9
+    if (u >= 0x68 && u <= 0x73) return 183 + (int)(u - 0x68); // F13..F24
+    if (u >= 0xe0 && u <= 0xe7) { // the modifiers: left/right ctrl, shift, alt, meta
+        static const int mods[8] = { 113, 59, 57, 117, 114, 60, 58, 118 };
+        return mods[u - 0xe0];
+    }
+    switch (u) {
+    case 0x27: return 7;   // 0
+    case 0x28: return 66;  // Enter
+    case 0x29: return 111; // Escape
+    case 0x2a: return 67;  // Backspace
+    case 0x2b: return 61;  // Tab
+    case 0x2c: return 62;  // Space
+    case 0x2d: return 69;  // -
+    case 0x2e: return 70;  // =
+    case 0x2f: return 71;  // [
+    case 0x30: return 72;  // ]
+    case 0x31: return 73;  // backslash
+    case 0x32: return 18;  // # (UK keyboards)
+    case 0x33: return 74;  // ;
+    case 0x34: return 75;  // '
+    case 0x35: return 68;  // `
+    case 0x36: return 55;  // ,
+    case 0x37: return 56;  // .
+    case 0x38: return 76;  // /
+    case 0x39: return 115; // Caps Lock
+    case 0x46: return 120; // Print Screen
+    case 0x47: return 116; // Scroll Lock
+    case 0x48: return 121; // Pause
+    case 0x49: return 124; // Insert
+    case 0x4a: return 122; // Home
+    case 0x4b: return 92;  // Page Up
+    case 0x4c: return 112; // Delete
+    case 0x4d: return 123; // End
+    case 0x4e: return 93;  // Page Down
+    case 0x4f: return 22;  // Right
+    case 0x50: return 21;  // Left
+    case 0x51: return 20;  // Down
+    case 0x52: return 19;  // Up
+    case 0x53: return 143; // Num Lock
+    case 0x54: return 154; // keypad /
+    case 0x55: return 155; // keypad *
+    case 0x56: return 156; // keypad -
+    case 0x57: return 157; // keypad +
+    case 0x58: return 160; // keypad Enter
+    case 0x62: return 144; // keypad 0
+    case 0x63: return 158; // keypad .
+    case 0x64: return 73;  // the other backslash
+    case 0x65: return 82;  // Menu
+    case 0x66: return 26;  // Power
+    case 0x67: return 161; // keypad =
+    case 0x74: return 0;   // Execute: no Android key
+    case 0x76: return 82;  // Menu
+    case 0x7f: return 164; // Mute
+    case 0x80: return 24;  // Volume Up
+    case 0x81: return 25;  // Volume Down
+    case 0x82: return 115; // Caps Lock (locking)
+    case 0x83: return 143; // Num Lock (locking)
+    case 0x84: return 116; // Scroll Lock (locking)
+    case 0x85: return 159; // keypad ,
+    default: return 0;
+    }
+}
+
+// nativePassKeyEvent(boolean down, int scanCode, int keyCode, boolean repeat): native, on
+// NativeGLInterface (ActivityGame's onKeyDown / onKeyUp). Android's scan codes are Linux input
+// codes, not the keyboard's HID usages, so 0 (what a phone's keys have) and the keycode.
+static void rbx_key_pass(int down, int keycode, int repeat) {
+    if (!rbx_in_key_fn) return;
+    const uint64_t xr[6] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_key_cls, (uint64_t)(down != 0), 0,
+                             (uint64_t)keycode, (uint64_t)(repeat != 0) };
+    rbx_call(rbx_in_key_fn, xr, 6, NULL, 0);
+    static int told;
+    if (told++ < 8) droid_log("roblox: nativePassKeyEvent(%s, keycode %d%s)", down ? "down" : "up", keycode, repeat ? ", repeat" : "");
+}
+static struct { uint8_t down; int64_t next_ms; } rbx_key_state[256];
+static void rbx_phys_key(unsigned usage, int down) {
+    const int keycode = rbx_android_key(usage);
+    if (!keycode) return;
+    if (down) {
+        rbx_key_pass(1, keycode, 0);
+        rbx_key_state[usage].down = 1;
+        // Android's framework repeats a held key (500 ms, then every 40): Roblox's onKeyDown
+        // sees the same, and text fields backspace / navigate while the key is held.
+        rbx_key_state[usage].next_ms = usage >= 0xe0 && usage <= 0xe7 ? 0 : now_ms_i() + 500;
+    } else if (rbx_key_state[usage].down) {
+        rbx_key_state[usage].down = 0;
+        rbx_key_state[usage].next_ms = 0;
+        rbx_key_pass(0, keycode, 0);
+    }
+}
+static void rbx_key_tick(void) {
+    const int64_t t = now_ms_i();
+    for (unsigned usage = 4; usage < 0xe8; usage++) {
+        if (!rbx_key_state[usage].down || !rbx_key_state[usage].next_ms || t < rbx_key_state[usage].next_ms) continue;
+        rbx_key_state[usage].next_ms = t + 40;
+        rbx_key_pass(1, rbx_android_key(usage), 1);
+    }
+}
+
+// the mouse: its counts move a pointer of ours over the game's screen; the engine gets both
+// the absolute point and the delta, as the app's Java does.
+static float rbx_phys_x = -1, rbx_phys_y = -1;
+static void rbx_phys_mouse_move(int dx, int dy) {
+    if (rbx_phys_x < 0) rbx_phys_x = SCREEN_W / 2, rbx_phys_y = SCREEN_H / 2;
+    rbx_phys_x += dx;
+    rbx_phys_y += dy;
+    if (rbx_phys_x < 0) rbx_phys_x = 0;
+    if (rbx_phys_y < 0) rbx_phys_y = 0;
+    if (rbx_phys_x > SCREEN_W - 1) rbx_phys_x = SCREEN_W - 1;
+    if (rbx_phys_y > SCREEN_H - 1) rbx_phys_y = SCREEN_H - 1;
+    rbx_mouse_move(rbx_phys_x, rbx_phys_y, (float)dx, (float)dy);
+    // the pad's cursor and ours are one pointer: the next cursor_tick doesn't send it again
+    droid_cursor_x = rbx_phys_x, droid_cursor_y = rbx_phys_y;
+    rbx_mx = rbx_phys_x, rbx_my = rbx_phys_y;
+    cursor_used_ms = now_ms_i();
+}
+static void rbx_phys_mouse_button(int button, int down) {
+    if (rbx_phys_x < 0) rbx_phys_x = SCREEN_W / 2, rbx_phys_y = SCREEN_H / 2;
+    if (!rbx_in_mbtn_fn) return;
+    // nativePassMouseButton(float x, float y, boolean down, int button): the app passes
+    // MotionEvent.getActionButton() - 1 (left 0, right 1, middle 3, back 7, forward 15)
+    const uint64_t xr[4] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls, (uint64_t)(down != 0),
+                             (uint64_t)(button - 1) };
+    const float fr[2] = { rbx_phys_x, rbx_phys_y };
+    rbx_call(rbx_in_mbtn_fn, xr, 4, fr, 2);
+    droid_log("roblox: nativePassMouseButton(%s, button %d)", down ? "down" : "up", button - 1);
+}
+static void rbx_phys_mouse_wheel(int delta) {
+    if (rbx_phys_x < 0) rbx_phys_x = SCREEN_W / 2, rbx_phys_y = SCREEN_H / 2;
+    if (!rbx_in_wheel_fn) return;
+    // nativePassMouseWheel(float x, float y, float axisValue): MotionEvent's AXIS_VSCROLL,
+    // positive downwards - the mouse's wheel counts are positive away from the user.
+    const float fr[3] = { rbx_phys_x, rbx_phys_y, -(float)delta };
+    const uint64_t xr[2] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls };
+    rbx_call(rbx_in_wheel_fn, xr, 2, fr, 3);
+}
+static void rbx_phys_poll(void) {
+    static const ps5_input_handlers handlers = { rbx_phys_key, rbx_phys_mouse_move, rbx_phys_mouse_button,
+                                                 rbx_phys_mouse_wheel };
+    ps5_input_poll(&handlers);
+    rbx_key_tick();
+}
+
 
 // ---- Roblox's gamepad (see patch58): the same natives the app's Java calls for a real pad
 extern void droid_notice(const char *text); // app_main.c: a message on the console's screen
@@ -1264,11 +1417,17 @@ static void rbx_boot(void *env_, void *surface_, void *(*exp)(const char *)) {
     void *cls = strdup("com/roblox/engine/jni/NativeGLInterface");
     ga_surface_obj = surface_;
     rbx_in_cls = strdup("com/roblox/engine/jni/NativeInputInterface");
+    rbx_in_key_cls = strdup("com/roblox/engine/jni/NativeGLInterface");
     rbx_in_touch_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeInputInterface_nativePassInput");
     rbx_in_mmove_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeInputInterface_nativePassMouseMove");
     rbx_in_mbtn_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeInputInterface_nativePassMouseButton");
-    droid_log("roblox: input natives nativePassInput %s, nativePassMouseMove %s", rbx_in_touch_fn ? "found" : "MISSING",
-              rbx_in_mmove_fn ? "found" : "MISSING");
+    rbx_in_wheel_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeInputInterface_nativePassMouseWheel");
+    rbx_in_key_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeGLInterface_nativePassKeyEvent");
+    droid_log("roblox: input natives nativePassInput %s, nativePassMouseMove %s, nativePassMouseButton %s, "
+              "nativePassMouseWheel %s, nativePassKeyEvent %s",
+              rbx_in_touch_fn ? "found" : "MISSING", rbx_in_mmove_fn ? "found" : "MISSING",
+              rbx_in_mbtn_fn ? "found" : "MISSING", rbx_in_wheel_fn ? "found" : "MISSING",
+              rbx_in_key_fn ? "found" : "MISSING");
     char *json = rbx_client_settings();
     settings_fn init_settings = (settings_fn)exp("Java_com_roblox_engine_jni_NativeGLInterface_nativeInitClientSettings");
     if (json && init_settings) {
@@ -1464,6 +1623,7 @@ void gameactivity_run(so_module *mod, void (*poll)(void (*)(const droid_input_ev
     droid_log("gameactivity: started, resumed, surface %dx%d, focus: the game's thread runs it",
               w ? w->width : 1920, w ? w->height : 1080);
     if (roblox) rbx_boot(env, surface, exported);
+    if (roblox) ps5_input_open(); // the console's keyboard and mouse, beside the pad
     ga_activity = activity;
     ga_handle = handle;
     touch_fn = guest_of(registered("onTouchEventNative"));
@@ -1472,6 +1632,7 @@ void gameactivity_run(so_module *mod, void (*poll)(void (*)(const droid_input_ev
         sceKernelUsleep(1000000 / 120);
         if (poll) poll(ga_input);
         cursor_tick();
+        if (roblox) rbx_phys_poll();
         tap_tick(s % 30 == 0);
         if (roblox) rbx_kb_poll();
         if (roblox) rbx_session_poll();

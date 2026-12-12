@@ -50,6 +50,7 @@
 #include "java_layer.h"
 #include "native_activity.h"
 #include "soloader.h"
+#include "ui_sound.h"
 
 int sceKernelSendNotificationRequest(int device, const void *buf, int size, int blocking);
 int sceSystemServiceHideSplashScreen(void);
@@ -2160,6 +2161,7 @@ static int single_game_pick(lib_game *g) {
         return 0;
     }
     say(1, "No game file: put the game's .apk or .xapk in /data/hydroid/games");
+    notify("No Roblox game file: put Roblox's .apk or .xapk in /data/hydroid/games, then start the app again");
     return 1;
 }
 
@@ -2200,6 +2202,9 @@ int main(void) {
     check_imports();
     thread_place_init(); // thread_place.c: the main and render threads' own cores
     sceSystemServiceHideSplashScreen();
+    // the title's theme: it plays over the loading splash and fades out at the game's first frame
+    // (ui_sound.c; vulkan_bridge.c stops it). Only opened when the app has one
+    if (apk_game && access(APP0 "/assets/theme.mp3", R_OK) == 0) ui_sound_open();
     int rc;
     if (!native_game) {
         say(0, "videoOut handle %#x after %d busy tries", video, busy_tries);

@@ -19,6 +19,26 @@ Keep the game file in `/data/hydroid/games/`, not in the app's own folder: updat
 replaces its folder. Roblox's data (login, settings, cache) lives in `/data/android-fast/games/`
 and survives updates.
 
+The app starts Roblox automatically. If no game file is there, the console shows a notification
+with the folder to put it in instead of starting into nothing.
+
+## Keyboard and mouse
+
+The console's own keyboard and mouse work in Roblox: plug them in (or pair a Bluetooth keyboard
+or mouse) before starting the app. Roblox receives their keys and mouse buttons directly, so
+WASD / arrow-key movement, chat typing, mouse aim and clicking the Roblox menus all work beside
+the DualSense.
+
+- **Keyboard:** letters, digits, Enter, Esc, Space, Tab, Backspace, the modifiers, the arrow
+  keys, F1-F24, the keypad, Home / End / Page Up / Page Down / Insert / Delete. Held keys repeat
+  as they do on Android (500 ms, then every 40 ms).
+- **Mouse:** movement, left / right / middle buttons, and the wheel.
+- **Pad:** everything the app has always done (the pad can still act as the cursor with the
+  touchpad click).
+
+The title also plays the supplied theme while the Roblox splash is up; it fades out when the
+game's first frame is drawn.
+
 ## Porting a game
 
 Hydroid runs a game's own 64-bit ARM code on the PS5 (dynarmic) and answers the Android calls

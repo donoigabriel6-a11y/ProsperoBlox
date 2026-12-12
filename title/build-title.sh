@@ -59,7 +59,7 @@ if [[ -n ${SKIP_FFMPEG:-} ]]; then
     echo "==> Skipping FFmpeg (video player will be disabled)"
 fi
 cflags=(-O2 -march=znver2 -Wall -std=gnu11 -I"$repo/src" -I"$fjni" -I"$repo/src/compat" -I"$mbedtls_src/include"
-    -I"$repo/third_party" -idirafter "$ffmpeg/include" '-DMBEDTLS_USER_CONFIG_FILE="mbedtls_hydroid.h"')
+    -I"$repo/third_party" -I"$repo/third_party/minimp3" -idirafter "$ffmpeg/include" '-DMBEDTLS_USER_CONFIG_FILE="mbedtls_hydroid.h"')
 if [[ -n ${SKIP_FFMPEG:-} ]]; then
     cflags+=("-DHYDROID_NO_FFMPEG")
 fi
@@ -72,7 +72,7 @@ if [[ ! -f $vk_include/vulkan/vulkan.h ]]; then
     echo "!! Vulkan headers not found at $vk_include/vulkan/vulkan.h (set VULKAN_HEADERS)" >&2
     exit 2
 fi
-for f in android_shim wide32 ipa_install vfile imangi_xls texspy phone_gl https game_backup firebase_rc mediandk video_tex video_player gameactivity_host write_behind guest_heap big_files thread_place libc_extra gtasa_host cocos_host mortar_host blast_host ps5_keyboard epoll_kqueue hoyo_login web_check qr bionic_shim native_activity display opensl arm_imports linux_abi apk godot_host \
+for f in android_shim wide32 ipa_install vfile imangi_xls texspy phone_gl https game_backup firebase_rc mediandk video_tex video_player gameactivity_host write_behind guest_heap big_files thread_place libc_extra gtasa_host cocos_host mortar_host blast_host ps5_keyboard ps5_input epoll_kqueue hoyo_login web_check qr bionic_shim native_activity display opensl arm_imports linux_abi apk godot_host \
     arm_modules unity_host java_layer vulkan_bridge overlay_stats quick_menu ui_icons sensors dpad_grid keymap vk_ps5 overlay_art game_settings ui_gl ui_font ui_sound game_file net_shim libc_missing unity_patch apk_sign arm_trace; do
     # FFmpeg is disabled in CI (SKIP_FFMPEG): mediandk.c and video_player.c
     # need libavcodec/libavformat headers that are not available; stub them instead.
@@ -85,12 +85,23 @@ if [[ -n ${SKIP_FFMPEG:-} ]]; then
 fi
 gl_inputs=()
 gl_stubs=()
+mkdir -p "$work/stubs"
+# libSceMouse is not in the SDK's stub set; the console's mouse is called through a stub of
+# ours (the plain names become the firmware's NIDs at the link, as the SDK's own do).
+cat > "$work/SceMouse_stub.c" <<'EOF'
+void sceMouseInit(void) {}
+void sceMouseOpen(void) {}
+void sceMouseRead(void) {}
+void sceMouseClose(void) {}
+EOF
+cc -std=c11 -O2 -fPIC -c "$work/SceMouse_stub.c" -o "$work/SceMouse_stub.o"
+"$sdk/bin/prospero-lld" --shared -soname libSceMouse.prx -o "$work/stubs/libSceMouse.so" "$work/SceMouse_stub.o"
+gl_stubs+=(--stub "$work/stubs/libSceMouse.so")
 if [[ $gles == stub ]]; then
     cc "${cflags[@]}" -c "$repo/src/egl_stub.c" -o "$work/obj/egl_stub.o"
 else
     cc "${cflags[@]}" -I"$gl_sdk/include" -c "$repo/src/gles_bridge.c" -o "$work/obj/gles_bridge.o"
     # AGC comes from system modules; link stubs name its functions (.prx sonames).
-    mkdir -p "$work/stubs"
     for library in libSceAgc libSceAgcDriver; do
         llvm-nm-18 -D --defined-only "$gl_sdk/lib/$library.so" |
             awk '$2 == "T" || $2 == "W" { printf "void %s(void) {}\n", $3 }' > "$work/${library}_stub.c"
@@ -182,6 +193,7 @@ for item in "${radv_link_inputs[@]}"; do # RADV whole (its dispatch tables name 
     inputs+=("$item")
 done
 inputs+=("${radv_inputs[@]}")
+inputs+=("$work/stubs/libSceMouse.so")
 link_status=0
 "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --error-limit=0 \
     --eh-frame-hdr --no-dynamic-linker -z nodynamic-undefined-weak "${radv_link_flags[@]}" \
@@ -214,6 +226,10 @@ mkdir -p "$app/sce_sys" "$app/sce_module" "$app/lib"
 "$tool" self --inspect --file "$app/eboot.bin" > /dev/null
 cp "$param" "$app/sce_sys/param.json"
 mkdir -p "$app/assets" "$app/game" && cp -r "$here/assets/fonts" "$here/assets/certs" "$app/assets/" # the menus' fonts, HTTPS's root certificates
+# the Roblox title's own art: the loading splash (vulkan_bridge.c shows it until the game's first
+# frame, from the app root) and the menu theme (ui_sound.c plays it, fading out when the game starts)
+if [[ -f $here/assets/splash.png ]]; then cp "$here/assets/splash.png" "$app/splash.png"; fi
+if [[ -f $here/assets/theme.mp3 ]]; then cp "$here/assets/theme.mp3" "$app/assets/theme.mp3"; fi
 for asset in icon0.png pic0.dds pic1.dds; do
     if [[ -f $here/sce_sys/$asset ]]; then cp "$here/sce_sys/$asset" "$app/sce_sys/$asset"
     else cp "$vk/sce_sys/$asset" "$app/sce_sys/$asset"; fi
