@@ -894,6 +894,7 @@ static int rbx_gp_input(const droid_input_event *e) {
         return 1;
     }
     if (e->type == 2) {
+        memcpy(&rbx_last_motion, e, sizeof(rbx_last_motion)); // (the reconnect replays the newest state)
         rbx_gp_motion(e);
         return 1;
     }
