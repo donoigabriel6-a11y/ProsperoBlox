@@ -50,6 +50,10 @@ jobs:
           # Build ps5-native-tool and clean-room runtime
           cd /opt/ps5-vulkan
           bash tools/rebuild-libc.sh
+          # build-title.sh signs with build/host/ps5-native-tool; the runtime
+          # reproducer compiled the same tool into build/runtime-shim.
+          mkdir -p build/host
+          cp build/runtime-shim/ps5-native-tool build/host/ps5-native-tool
           # We skip the heavy Mesa build in CI: the Vulkan bridge's headers come
           # from Vulkan-Headers below, and the title links without RADV (GLES).
 
