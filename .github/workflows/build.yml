@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -60,8 +64,9 @@ jobs:
           # reproducer compiled the same tool into build/runtime-shim.
           mkdir -p build/host
           cp build/runtime-shim/ps5-native-tool build/host/ps5-native-tool
-          # We skip the heavy Mesa build in CI: the Vulkan bridge's headers come
-          # from Vulkan-Headers below, and the title links without RADV (GLES).
+          # We skip the heavy Mesa build here: the RADV workflow publishes the
+          # release driver, fetched below. Without it the title links without
+          # RADV and runs the game on GLES.
 
       - name: Fetch the RADV driver (Vulkan)
         run: |
