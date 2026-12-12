@@ -5,10 +5,13 @@ name: Build PS5 RADV
 # engine runs games on Vulkan instead of OpenGL ES.
 #
 # This is the heavy step: Mesa's RADV is a full C/C++ compiler and driver, so
-# the job gets six hours and runs only when this file changes or when started
-# by hand. Bump the pins below to move to a newer driver.
+# the job gets six hours and runs only when this file changes on main or when
+# started by hand. (Without the branches filter a tag push, such as publishing
+# radv-release itself, would rebuild it.) Bump the pins below to move to a
+# newer driver.
 on:
   push:
+    branches: [main]
     paths:
       - .github/workflows/radv.yml
   workflow_dispatch:
