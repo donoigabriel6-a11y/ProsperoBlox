@@ -11,6 +11,10 @@ concurrency:
   group: app-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -94,12 +98,15 @@ jobs:
           # RADV and runs the game on GLES.
 
       - name: Fetch the RADV driver (Vulkan)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # The RADV workflow publishes the release driver at this stable URL.
-          # Without it the build still works: title/build-title.sh falls back
-          # to OpenGL ES when the archive is absent.
+          # Prefer the radv-release asset (a stable URL the local build uses
+          # too). If it is missing, fall back to the latest workflow artifact:
+          # artifacts expire, and a release publish can be denied.
           base="https://github.com/${{ github.repository }}/releases/download/radv-release"
           out=/opt/ps5-vulkan/.deps/native/radv-release
+          ok=0
           if curl -fsSL --retry 3 -o /tmp/radv.a "$base/libvulkan_radeon.ps5.a" &&
              curl -fsSL --retry 3 -o /tmp/radv.sha256 "$base/SHA256SUMS"; then
             expected=$(awk '/libvulkan_radeon\.ps5\.a$/ { print $1 }' /tmp/radv.sha256)
@@ -111,9 +118,33 @@ jobs:
             mkdir -p "$out/lib"
             mv /tmp/radv.a "$out/lib/libvulkan_radeon.ps5.a"
             curl -fsSL --retry 3 -o "$out/PROVENANCE.txt" "$base/PROVENANCE.txt" || true
+            ok=1
+          else
+            echo "RADV release unavailable; looking for a workflow artifact"
+            for run in $(gh run list --workflow=radv.yml --limit 10 \
+                    --json databaseId --jq '.[].databaseId'); do
+              tmp=/tmp/radv-artifact
+              rm -rf "$tmp"
+              if ! gh run download "$run" -n radv-release -D "$tmp" 2>/dev/null; then
+                continue
+              fi
+              expected=$(awk '/libvulkan_radeon\.ps5\.a$/ { print $1 }' "$tmp/SHA256SUMS" 2>/dev/null)
+              actual=$(sha256sum "$tmp/libvulkan_radeon.ps5.a" 2>/dev/null | awk '{ print $1 }')
+              if [[ -z $expected || $expected != "$actual" ]]; then
+                echo "artifact $run has no valid driver; trying an older run"
+                continue
+              fi
+              mkdir -p "$out/lib"
+              mv "$tmp/libvulkan_radeon.ps5.a" "$out/lib/libvulkan_radeon.ps5.a"
+              cp "$tmp/PROVENANCE.txt" "$out/" 2>/dev/null || true
+              ok=1
+              break
+            done
+          fi
+          if [[ $ok == 1 ]]; then
             echo "RADV in: Vulkan will be linked"
           else
-            echo "RADV release not published yet: Vulkan off, OpenGL ES only"
+            echo "RADV unavailable: Vulkan off, OpenGL ES only"
           fi
 
       - name: Set up Vulkan headers
