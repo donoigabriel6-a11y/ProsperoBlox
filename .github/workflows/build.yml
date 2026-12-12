@@ -6,26 +6,13 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      title_id:
-        description: 'Override title ID (default: from param.json)'
-        required: false
-      engine:
-        description: 'Override engine build folder (default: dist/PPSA00000)'
-        required: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      ANDROID_NDK: '/opt/android-ndk'
-      PS5_VULKAN: '/opt/ps5-vulkan'
-      PS5_OPENGL_PREFIX: '/opt/ps5-opengl-sdk'
-      FFMPEG_PREFIX: '/opt/ffmpeg-ps5'
-      DYNARMIC_SRC: '/opt/dynarmic'
-      ASTC_SRC: '/opt/astc-encoder'
-      ANGLE_LIB: '/opt/angle/out/ps5/libangle_ps5.a'
+      GITHUB_WORKSPACE: ${{ github.workspace }}
 
     steps:
       - name: Checkout repository
@@ -33,131 +20,76 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
       - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            clang-18 \
-            lld-18 \
-            llvm-18 \
-            cmake \
-            ninja-build \
-            python3 \
-            git \
-            curl \
-            wget \
-            zip \
-            unzip \
-            pip
-
-      - name: Install Python dependencies
-        run: |
-          pip install pillow etcpak
-
-      - name: Download and set up Android NDK r27c
-        run: |
-          ANDROID_NDK_URL="https://dl.google.com/android/repository/android-ndk-r27c-linux.zip"
-          wget -q "$ANDROID_NDK_URL" -O /tmp/ndk.zip
-          sudo mkdir -p /opt
-          sudo unzip -q /tmp/ndk.zip -d /opt/
-          ANDROID_NDK_DIR=$(find /opt -maxdepth 1 -type d -name 'android-ndk-r27c' | head -1)
-          echo "ANDROID_NDK=$ANDROID_NDK_DIR" >> $GITHUB_ENV
-          export ANDROID_NDK=$ANDROID_NDK_DIR
-          echo "Android NDK installed at: $ANDROID_NDK_DIR"
+            clang-18 lld-18 llvm-18 \
+            cmake ninja-build python3-mako python3-markupsafe \
+            git curl wget zip unzip pip rsync
+          # Symlink clang-18 to unversioned names
+          sudo ln -sf /usr/bin/clang-18 /usr/bin/clang
+          sudo ln -sf /usr/bin/clang++-18 /usr/bin/clang++
+          sudo ln -sf /usr/bin/lld-18 /usr/bin/lld
+          sudo ln -sf /usr/bin/llvm-ar-18 /usr/bin/llvm-ar
+          sudo ln -sf /usr/bin/llvm-ranlib-18 /usr/bin/llvm-ranlib
+          sudo ln -sf /usr/bin/llvm-nm-18 /usr/bin/llvm-nm
+          sudo ln -sf /usr/bin/llvm-readelf-18 /usr/bin/llvm-readelf
+          sudo ln -sf /usr/bin/llvm-objcopy-18 /usr/bin/llvm-objcopy
+          sudo ln -sf /usr/bin/llvm-strip-18 /usr/bin/llvm-strip
 
       - name: Set up PS5 Vulkan toolchain
         run: |
-          # Clone PS5 Vulkan repository
+          # Clone PS5 Vulkan and its required submodules/forks
           git clone --depth 1 https://github.com/Mihawk-99/PS5_Vulkan.git /opt/ps5-vulkan
-          if [ ! -f /opt/ps5-vulkan/build/host/ps5-native-tool ]; then
-            echo "PS5 Vulkan toolchain not fully built yet, this is expected for first run"
-          fi
-          echo "PS5 Vulkan toolchain location: /opt/ps5-vulkan"
+          git clone --depth 1 https://github.com/Mihawk-99/PS5_PayloadSDK.git /opt/PS5_PayloadSDK
+          export PS5_PAYLOAD_SDK_FORK=/opt/PS5_PayloadSDK
+          bash /opt/ps5-vulkan/tools/setup-native-dependencies.sh
+
+          # Build ps5-native-tool
+          cd /opt/ps5-vulkan
+          # Rebuild libc for runtime
+          bash tools/rebuild-libc.sh
+          # Fetch RADV dependencies
+          bash tools/fetch-mesa.sh
+          bash tools/build-psbc-ps5.sh
+          bash tools/build-vulkan-runtime.sh
 
       - name: Set up ps5-opengl SDK
         run: |
-          # Download ps5-opengl SDK
-          PS5_OPENG_URL="https://github.com/darkxex/ps5-opengl/releases/latest/download/ps5-opengl-sdk-1.0.0.tar.gz"
-          mkdir -p /opt
+          # Download ps5-opengl SDK v1.0.2
+          PS5_OPENG_URL="https://github.com/darkxex/ps5-opengl/releases/download/v1.0.2/ps5-opengl-sdk-1.0.2.tar.gz"
+          mkdir -p /opt/ps5-opengl-sdk
           wget -q "$PS5_OPENG_URL" -O /tmp/ps5-opengl.tar.gz
-          tar -xzf /tmp/ps5-opengl.tar.gz -C /opt/
-          PS5_OPENGL_DIR=$(find /opt -maxdepth 1 -type d -name 'ps5-opengl-sdk-1.0.0' | head -1)
-          echo "PS5_OPENGL_PREFIX=$PS5_OPENGL_DIR" >> $GITHUB_ENV
-          echo "ps5-opengl SDK installed at: $PS5_OPENGL_DIR"
+          tar -xzf /tmp/ps5-opengl.tar.gz -C /opt/ps5-opengl-sdk --strip-components=1
 
-      - name: Set up FFmpeg for PS5
+      - name: Build dependencies
         run: |
-          # Install FFmpeg PS5 cross-compiler toolchain
-          # Using NVIDIA's FFmpeg PS5 build or building from source
-          # For now, we'll use a placeholder; user should provide their FFmpeg PS5 build
-          sudo apt-get install -y ffmpeg
-          echo "FFmpeg installed (user must provide PS5-built libraries)"
-
-      - name: Set up Dynarmic JIT
-        run: |
-          git clone --depth 1 https://github.com/lioncash/dynarmic.git /opt/dynarmic
-          echo "Dynarmic source cloned to /opt/dynarmic"
-
-      - name: Set up astc-encoder
-        run: |
-          git clone --depth 1 --branch 4.8.0 https://github.com/ARM-software/astc-encoder.git /opt/astc-encoder
-          echo "astc-encoder source cloned (tag 4.8.0)"
-
-      - name: Set up ANGLE (optional, OpenGL ES on Vulkan)
-        run: |
-          # ANGLE is optional; if ANGLE_LIB is set, it will be used
-          # Otherwise the build will use pure OpenGL ES path
-          mkdir -p /opt/angle
-          echo "ANGLE setup complete (optional - will skip if not available)"
-
-      - name: Build Dynarmic for PS5
-        run: |
-          cd /opt/dynarmic
-          # Build dynarmic for PS5 - this is a simplified build
-          # The actual build script from the project is used
-          bash /opt/dynarmic/build.sh ps5 2>&1 | tail -20 || echo "Dynarmic build issues, continuing anyway"
-
-      - name: Build astc-encoder for PS5
-        run: |
-          cd /opt/astc-encoder
-          # Build astc-encoder for PS5
-          bash build-astc.sh ps5 /opt/astc-ps5-obj env "PS5_PAYLOAD_SDK=$ANDROID_NDK sh /opt/prospero-clang18"
-          mkdir -p /opt/astc-encoder/obj
-          echo "astc-encoder build attempted"
+          # Boost, Dynarmic, mbedtls, astc
+          cd "$GITHUB_WORKSPACE"
+          bash third_party/fetch-boost.sh
+          bash third_party/build-mbedtls.sh ps5
+          bash third_party/build-dynarmic.sh
+          # astc build script is called by build-title.sh but we can pre-build
+          bash third_party/build-astc.sh ps5 /opt/astc-ps5-obj
 
       - name: Build the PS5 engine title
         run: |
-          cd /roblox-ps5
-          # Build the title using build-title.sh
-          PS5_VULKAN=/opt/ps5-vulkan \
-          PS5_PAYLOAD_SDK="/opt/ps5-vulkan/.deps/native/ps5-payload-sdk" \
-          PS5_OPENGL_PREFIX=/opt/ps5-opengl-sdk \
-          ANDROID_NDK=$ANDROID_NDK \
-          DYNARMIC_SRC=/opt/dynarmic \
-          ASTC_SRC=/opt/astc-encoder \
-          FFMPEG_PREFIX=/opt/ffmpeg-ps5 \
+          cd "$GITHUB_WORKSPACE"
+          export PS5_VULKAN=/opt/ps5-vulkan
+          export PS5_PAYLOAD_SDK="/opt/ps5-vulkan/.deps/native/ps5-payload-sdk"
+          export PS5_OPENGL_PREFIX=/opt/ps5-opengl-sdk
+          export DYNARMIC_SRC=/opt/dynarmic
+          export ASTC_SRC=/opt/astc-encoder
           bash title/build-title.sh
-          echo "Engine title built"
-
-      - name: Create game app folder
-        run: |
-          cd /roblox-ps5
-          # Create the app using make_app.py
-          # This requires a game.json - using a placeholder
-          python3 tools/make_app.py games/placeholder --engine dist/PPSA00000 \
-            --out dist 2>&1 || echo "make_app.py needs game setup"
 
       - name: Create release zip
         run: |
-          cd /roblox-ps5
-          # Use make_release.sh to create the zip
-          DIST=dist/PPSA00000 bash tools/make_release.sh release
-          echo "Release zip created"
+          cd "$GITHUB_WORKSPACE"
+          # Assuming param.json is in sce_sys/
+          DIST=dist/$(python3 -c 'import json; print(json.load(open("sce_sys/param.json"))["titleId"])')
+          mkdir -p release
+          zip -r release/ps5-hydroid-app.zip "$DIST"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
