@@ -13,6 +13,9 @@ jobs:
     timeout-minutes: 120
     env:
       GITHUB_WORKSPACE: ${{ github.workspace }}
+      # The same PS5_Vulkan revision the RADV workflow builds the driver with:
+      # the link recipe and the archive's SDK must match.
+      PS5_VULKAN_COMMIT: 7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc
 
     steps:
       - name: Checkout repository
@@ -40,8 +43,11 @@ jobs:
 
       - name: Set up PS5 Vulkan toolchain
         run: |
-          # Clone PS5 Vulkan and its required submodules/forks
-          git clone --depth 1 https://github.com/Mihawk-99/PS5_Vulkan.git /opt/ps5-vulkan
+          # Clone the pinned PS5 Vulkan revision and its required submodules/forks
+          git init /opt/ps5-vulkan
+          git -C /opt/ps5-vulkan remote add origin https://github.com/Mihawk-99/PS5_Vulkan.git
+          git -C /opt/ps5-vulkan fetch --depth 1 origin "$PS5_VULKAN_COMMIT"
+          git -C /opt/ps5-vulkan checkout --detach FETCH_HEAD
           # Full clone for SDK fork to ensure pinned revision is available
           git clone https://github.com/Mihawk-99/PS5_PayloadSDK.git /opt/PS5_PayloadSDK
           export PS5_PAYLOAD_SDK_FORK=/opt/PS5_PayloadSDK
@@ -56,6 +62,29 @@ jobs:
           cp build/runtime-shim/ps5-native-tool build/host/ps5-native-tool
           # We skip the heavy Mesa build in CI: the Vulkan bridge's headers come
           # from Vulkan-Headers below, and the title links without RADV (GLES).
+
+      - name: Fetch the RADV driver (Vulkan)
+        run: |
+          # The RADV workflow publishes the release driver at this stable URL.
+          # Without it the build still works: title/build-title.sh falls back
+          # to OpenGL ES when the archive is absent.
+          base="https://github.com/${{ github.repository }}/releases/download/radv-release"
+          out=/opt/ps5-vulkan/.deps/native/radv-release
+          if curl -fsSL --retry 3 -o /tmp/radv.a "$base/libvulkan_radeon.ps5.a" &&
+             curl -fsSL --retry 3 -o /tmp/radv.sha256 "$base/SHA256SUMS"; then
+            expected=$(awk '/libvulkan_radeon\.ps5\.a$/ { print $1 }' /tmp/radv.sha256)
+            actual=$(sha256sum /tmp/radv.a | awk '{ print $1 }')
+            if [[ -z $expected || $expected != "$actual" ]]; then
+              echo "RADV checksum mismatch: expected '$expected', got '$actual'" >&2
+              exit 1
+            fi
+            mkdir -p "$out/lib"
+            mv /tmp/radv.a "$out/lib/libvulkan_radeon.ps5.a"
+            curl -fsSL --retry 3 -o "$out/PROVENANCE.txt" "$base/PROVENANCE.txt" || true
+            echo "RADV in: Vulkan will be linked"
+          else
+            echo "RADV release not published yet: Vulkan off, OpenGL ES only"
+          fi
 
       - name: Set up Vulkan headers
         run: |
