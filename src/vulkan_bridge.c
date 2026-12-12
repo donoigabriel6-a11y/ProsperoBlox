@@ -1277,6 +1277,10 @@ static void pace_histogram(double t) {
 
 static double game_can_fps; // pace_frame(): the fps the game's own work allows (the rest is our cap)
 
+static volatile unsigned long presented_total; // the game's frames that reached the screen
+unsigned long droid_frames_shown(void) { return presented_total; }
+int droid_frames_known(void) { return game_presented; } // (a GLES game has its own counter)
+
 static void pace_frame(void) {
     static int even60, initialized, half;
     static double next_at, win_start, work, gaps;
@@ -1406,6 +1410,7 @@ static void *idle_run(void *arg) {
         return NULL;
     }
     int frames = 0, tries = 0;
+    double last = 0;
     while (!idle_quit) {
         usleep(3000);
         const int gi = idle_game_img;
@@ -1413,12 +1418,18 @@ static void *idle_run(void *arg) {
         const int shown = droid_cursor_shown;
         const float cx = droid_cursor_x, cy = droid_cursor_y;
         if (shown == idle_shown && (!shown || (cx == idle_x && cy == idle_y))) continue; // nothing new to show
-        if (pace_now() - idle_game_at < 0.030) continue;                                // the game is presenting
+        // Only a game that has stopped drawing gets frames of ours: at 0.030 s a slow game (1-20
+        // fps, its Home after a game) was "still" every frame, and our own presents took the
+        // queue's lock from it - the slower it got, the more frames we presented. 0.30 s, and at
+        // most one of ours per 16 ms, leaves a game that is only slow alone.
+        const double now = pace_now();
+        if (now - idle_game_at < 0.300 || now - last < 0.016) continue;
         pthread_mutex_lock(&q_lock);
-        if (idle_quit || idle_game_img != gi || pace_now() - idle_game_at < 0.030) {
+        if (idle_quit || idle_game_img != gi || pace_now() - idle_game_at < 0.300) {
             pthread_mutex_unlock(&q_lock);
             continue;
         }
+        last = pace_now();
         uint32_t j = 0;
         vkResetFences(dev, 1, &acq);
         VkResult r = vkAcquireNextImageKHR(dev, c->real, 20000000ULL, VK_NULL_HANDLE, acq, &j);
@@ -1559,6 +1570,7 @@ static VkResult VKAPI_CALL b_vkQueuePresentKHR(VkQueue q, const VkPresentInfoKHR
         vk_platform_presented();
     }
     if (r == VK_SUCCESS) fps_stats_note(pace_now());
+    if (r == VK_SUCCESS) presented_total++;
     if (c && !idle_on) idle_start(c); // (also for a new swapchain)
     pace_returned();
     return r;

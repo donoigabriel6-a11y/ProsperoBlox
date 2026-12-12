@@ -357,16 +357,30 @@ static void mouse_poll(const ps5_input_handlers *h) {
     polls++;
     for (int i = 0; i < MICE; i++) {
         if (mice[i] < 0) continue;
-        mouse_record records[16];
-        const int n = sceMouseRead(mice[i], records, 16);
-        mouse_reads[i]++;
-        if (n < 0) {
-            if (mouse_errors[i]++ < 3)
-                droid_log("input: mouse %d read: %#x", i, (unsigned)n);
-            continue;
+        // A 1000-2000 Hz mouse makes more records than one read takes: drain up to 64 so the
+        // pointer does not lose movement (each record was an engine call).
+        mouse_record records[64];
+        int count = 0;
+        while (count < (int)(sizeof(records) / sizeof(records[0]))) {
+            mouse_record *dst = records + count;
+            const int room = (int)(sizeof(records) / sizeof(records[0])) - count;
+            const int n = sceMouseRead(mice[i], dst, room);
+            if (n <= 0) {
+                if (n < 0 && mouse_errors[i]++ < 3)
+                    droid_log("input: mouse %d read: %#x", i, (unsigned)n);
+                break;
+            }
+            count += n > room ? room : n;
+            if (n < room) break;
         }
-        const int count = n > 16 ? 16 : n; // (never more than asked; a bad return can't walk past the array)
-        if (count) mouse_samples[i] += (unsigned)count;
+        mouse_reads[i]++;
+        const int n = count;
+        if (n <= 0) continue;
+        mouse_samples[i] += (unsigned)n;
+        // A fast mouse makes a report per millisecond, and each move became a Java call (and a
+        // touch, on Home): thousands a second, enough to bury the emulated app. One move per
+        // poll with the summed deltas is the same pointer, 120 times a second.
+        int32_t move_x = 0, move_y = 0;
         for (int k = 0; k < count; k++) {
             const mouse_record *r = &records[k];
             // no new state in this record (the pad's own reports come this way too)
@@ -377,11 +391,9 @@ static void mouse_poll(const ps5_input_handlers *h) {
                           i, r->connected, (unsigned)(r->buttons & 0x1f), r->x, r->y, r->wheel, r->tilt);
             }
             const uint32_t buttons = r->connected ? r->buttons & 0x1f : 0;
-            if (r->connected && h && h->mouse_move && (r->x || r->y)) {
-                if (mouse_moves[i] < 8)
-                    droid_log("input: mouse %d move %d,%d", i, r->x, r->y);
-                mouse_moves[i]++;
-                h->mouse_move(r->x, r->y);
+            if (r->connected) {
+                move_x += r->x;
+                move_y += r->y;
             }
             for (uint32_t bit = 1; bit <= 0x10; bit <<= 1)
                 if ((buttons ^ mouse_buttons[i]) & bit) {
@@ -394,8 +406,14 @@ static void mouse_poll(const ps5_input_handlers *h) {
                 if (mouse_wheels[i] < 8)
                     droid_log("input: mouse %d wheel %d, tilt %d", i, r->wheel, r->tilt);
                 mouse_wheels[i]++;
+                // (one call a notch: they are few, and a poll may hold a notch and its settle)
                 if (h && h->mouse_wheel && r->wheel) h->mouse_wheel(r->wheel);
             }
+        }
+        if (h && h->mouse_move && (move_x || move_y)) {
+            if (mouse_moves[i] < 8) droid_log("input: mouse %d move %d,%d", i, (int)move_x, (int)move_y);
+            mouse_moves[i]++;
+            h->mouse_move(move_x, move_y);
         }
         if (polls % 1200 == 0 && (mouse_samples[i] || mouse_moves[i] || mouse_clicks[i] || mouse_wheels[i]))
             droid_log("input: mouse %d in 10 s: %u reads, %u samples, %u moves, %u button changes, %u wheel notches",
