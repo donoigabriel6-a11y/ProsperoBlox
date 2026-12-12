@@ -228,6 +228,7 @@ static int64_t touch_down_ms;
 static uint64_t touch_fn; // onTouchEventNative's ARM address
 // Roblox: NativeInputInterface natives (guest addresses; 0 until rbx_boot found them)
 static uint64_t rbx_in_touch_fn, rbx_in_mmove_fn, rbx_in_mbtn_fn, rbx_in_wheel_fn, rbx_in_key_fn;
+static uint64_t ga_key_down_fn, ga_key_up_fn; // GameActivity's onKeyDownNative / onKeyUpNative (guest addresses)
 static void *rbx_in_cls, *rbx_in_key_cls;
 static float rbx_mx = -1, rbx_my = -1;
 static void rbx_call(uint64_t fn, const uint64_t *x, int nx, const float *f, int nf) {
@@ -255,9 +256,31 @@ static void rbx_mouse_move(float x, float y, float dx, float dy) {
     if (told++ < 6) droid_log("roblox: nativePassMouseMove(%.0f, %.0f, %.0f, %.0f)", x, y, dx, dy);
 }
 static int rbx_gp_mode; // 1: the pad is a gamepad for Roblox, 0: the cursor / touchpad as touchscreen
-static int rbx_lua_returned; // Roblox logged onLuaAppDidReturn(): its input was reset (android_shim.c)
+static volatile int rbx_lua_returned; // Roblox logged onLuaAppDidReturn(): its input was reset (android_shim.c)
 void rbx_lua_app_returned(void) { __atomic_store_n(&rbx_lua_returned, 1, __ATOMIC_RELEASE); }
 static void rbx_gp_tick(void);
+static void rbx_gp_button(int key, int down);
+static void rbx_gp_axis(int idx, int axis, float x, float y, float z);
+static void rbx_kb_pad(unsigned usage, int down);
+static void rbx_kb_pad_release(void);
+static void rbx_gp_home_returned(void); // (below: connect the pad again once the Lua app's input is made)
+static void rbx_gp_reconnect(void);
+// The engine's stage (its own log lines): 1 = the Lua app (Home), 2 = a game. On Home the
+// keyboard's arrows / Enter / Escape also move the pad's selection (see rbx_kb_pad).
+static volatile int rbx_stage;
+void rbx_stage_changed(int stage) {
+    if (stage == rbx_stage) return;
+    const int was = rbx_stage;
+    rbx_stage = stage;
+    if (stage == 2) rbx_kb_pad_release(); // a game: its own keys, not the Home's pad presses
+    if (stage == 1 && was == 2) rbx_gp_home_returned(); // left a game: its input was reset
+    droid_log("roblox: the app's stage is now %s", stage == 2 ? "a game" : stage == 1 ? "the Lua app (Home)" : "unknown");
+}
+// A text box has the engine's keyboard open: every key is the text box's (never a pad press).
+static volatile int rbx_text_focus;
+static volatile int rbx_text_edit; // the host's physical-keyboard editor below owns the box
+static int rbx_text_key(int keycode, int repeat); // (below: the physical keyboard in a text box)
+static uint8_t rbx_key_text[256]; // this key's down went to the text box, not the engine
 static void *ga_activity;
 static int64_t ga_handle;
 static int64_t now_ms_i(void) {
@@ -524,10 +547,39 @@ static int rbx_android_key(unsigned u) {
     }
 }
 
+// A key goes the way Android's Activity gets it: GameActivity's own onKeyDownNative /
+// onKeyUpNative, with a KeyEvent as its Java class sees one (source KEYBOARD, the keyboard's
+// InputDevice, the meta state and getUnicodeChar). That is the path Roblox's GamepadService and
+// text boxes listen on; nativePassKeyEvent (below) is only the stand-in if it is not there.
+static uint64_t rbx_key_down_ns[256]; // each key's first down, for KeyEvent.getDownTime
+static int rbx_shift, rbx_ctrl, rbx_alt, rbx_meta, rbx_caps;
+static int rbx_key_meta(void) {
+    return (rbx_shift ? 0x01 : 0) | (rbx_alt ? 0x02 : 0) | (rbx_ctrl ? 0x1000 : 0) |
+           (rbx_meta ? 0x10000 : 0) | (rbx_caps ? 0x100000 : 0);
+}
+static int rbx_ga_key(int down, int keycode, int repeat, int meta) {
+    const uint64_t fn = down ? ga_key_down_fn : ga_key_up_fn;
+    if (!fn) return -1;
+    const int64_t t = now_ms_i();
+    if (down && !repeat) rbx_key_down_ns[keycode & 0xff] = (uint64_t)t * 1000000;
+    const uint64_t down_ns = rbx_key_down_ns[keycode & 0xff];
+    jobject ev = java_key_event_meta(down ? 0 : 1, keycode, 0x101, 3, repeat, meta, (int64_t)t * 1000000,
+                                     (int64_t)down_ns);
+    const uint64_t xr[4] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)ga_activity, (uint64_t)ga_handle,
+                             (uint64_t)(uintptr_t)ev };
+    int ok = 0;
+    const uint64_t r = arm_call_full(fn, xr, 4, NULL, 0, NULL, 0, &ok);
+    java_free_event(ev);
+    if (!down) rbx_key_down_ns[keycode & 0xff] = 0;
+    static int told;
+    if (told++ < 16)
+        droid_log("roblox: GameActivity %s keycode %d%s -> %s", down ? "key down" : "key up", keycode,
+                  repeat ? " (repeat)" : "", ok ? ((r & 1) ? "handled" : "not handled") : "no answer");
+    return ok ? (int)(r & 1) : 0;
+}
 // nativePassKeyEvent(boolean down, int scanCode, int keyCode, boolean repeat): native, on
-// NativeGLInterface (ActivityGame's onKeyDown / onKeyUp). Android's scan codes are Linux input
-// codes, not the keyboard's HID usages, so 0 (what a phone's keys have) and the keycode.
-static void rbx_key_pass(int down, int keycode, int repeat) {
+// NativeGLInterface. Kept for a build whose GameActivity natives are not registered.
+static void rbx_native_key(int down, int keycode, int repeat) {
     if (!rbx_in_key_fn) return;
     const uint64_t xr[6] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_key_cls, (uint64_t)(down != 0), 0,
                              (uint64_t)keycode, (uint64_t)(repeat != 0) };
@@ -535,28 +587,59 @@ static void rbx_key_pass(int down, int keycode, int repeat) {
     static int told;
     if (told++ < 8) droid_log("roblox: nativePassKeyEvent(%s, keycode %d%s)", down ? "down" : "up", keycode, repeat ? ", repeat" : "");
 }
+static void rbx_key_pass(int down, int keycode, int repeat) {
+    if (rbx_ga_key(down, keycode, repeat, rbx_key_meta()) < 0) rbx_native_key(down, keycode, repeat);
+}
 static struct { uint8_t down; int64_t next_ms; } rbx_key_state[256];
+static void rbx_key_modifiers(unsigned usage, int down) { // the keyboard's own modifiers, held
+    switch (usage) {
+    case 0xe1: case 0xe5: rbx_shift = down; break;
+    case 0xe0: case 0xe4: rbx_ctrl = down; break;
+    case 0xe2: case 0xe6: rbx_alt = down; break;
+    case 0xe3: case 0xe7: rbx_meta = down; break;
+    case 0x39: case 0x82: if (down) rbx_caps ^= 1; break; // Caps Lock (locking)
+    }
+}
 static void rbx_phys_key(unsigned usage, int down) {
     const int keycode = rbx_android_key(usage);
     if (!keycode) return;
+    rbx_key_modifiers(usage, down);
+    const int modifier = usage >= 0xe0 && usage <= 0xe7;
     if (down) {
+        // A text box the physical keyboard edits (no console IME): its keys are the text's. The
+        // modifiers still go on, so Shift / Caps Lock make the right character.
+        if (rbx_text_edit && !modifier && rbx_text_key(keycode, 0)) {
+            rbx_key_text[usage] = 1;
+            rbx_key_state[usage].down = 1;
+            rbx_key_state[usage].next_ms = now_ms_i() + 500;
+            return;
+        }
         rbx_key_pass(1, keycode, 0);
         rbx_key_state[usage].down = 1;
         // Android's framework repeats a held key (500 ms, then every 40): Roblox's onKeyDown
         // sees the same, and text fields backspace / navigate while the key is held.
         rbx_key_state[usage].next_ms = usage >= 0xe0 && usage <= 0xe7 ? 0 : now_ms_i() + 500;
+        if (rbx_gp_mode && rbx_stage != 2 && !rbx_text_focus) rbx_kb_pad(usage, 1);
     } else if (rbx_key_state[usage].down) {
         rbx_key_state[usage].down = 0;
         rbx_key_state[usage].next_ms = 0;
+        if (rbx_key_text[usage]) { // the text box had this key: it never saw the engine
+            rbx_key_text[usage] = 0;
+            return;
+        }
         rbx_key_pass(0, keycode, 0);
+        if (rbx_gp_mode && rbx_stage != 2 && !rbx_text_focus) rbx_kb_pad(usage, 0);
     }
 }
 static void rbx_key_tick(void) {
     const int64_t t = now_ms_i();
     for (unsigned usage = 4; usage < 0xe8; usage++) {
         if (!rbx_key_state[usage].down || !rbx_key_state[usage].next_ms || t < rbx_key_state[usage].next_ms) continue;
+        const int keycode = rbx_android_key(usage);
+        if (!keycode) continue;
         rbx_key_state[usage].next_ms = t + 40;
-        rbx_key_pass(1, rbx_android_key(usage), 1);
+        if (rbx_key_text[usage]) rbx_text_key(keycode, 1); // backspace / arrows / a held letter
+        else rbx_key_pass(1, keycode, 1);
     }
 }
 
@@ -611,6 +694,7 @@ extern void droid_notice(const char *text); // app_main.c: a message on the cons
 #define RBX_GP_TYPE 2 // uk/f.x(name): "DualSense" / "PS5" -> 2
 static uint64_t rbx_gp_fn[6]; // 0 connect, 1 key supported, 2 motion supported, 3 button, 4 axis, 5 disconnect
 static int rbx_gp_up, rbx_gp_bad;
+static int rbx_gp_late; // the reconnect attempts are done: the next pad button connects once more first
 static unsigned char rbx_gp_down[128];
 static float rbx_gp_last[8][3];
 static droid_input_event rbx_last_motion; // the last stick / trigger state seen in cursor mode
@@ -650,6 +734,10 @@ static void rbx_gp_connect(void) {
     droid_log("roblox: gamepad connected (id %d, type %d): 14 keys, 8 axes", RBX_GP_DEV, RBX_GP_TYPE);
 }
 static void rbx_gp_button(int key, int down) {
+    if (down && rbx_gp_late) { // a game's input was reset: this first press connects the pad again
+        rbx_gp_late = 0;
+        rbx_gp_reconnect();
+    }
     if (!rbx_gp_up || key < 0 || key > 127 || rbx_gp_down[key] == down) return;
     rbx_gp_down[key] = (unsigned char)down;
     const uint64_t xr[5] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls, RBX_GP_DEV, (uint64_t)key, (uint64_t)down };
@@ -666,6 +754,44 @@ static void rbx_gp_axis(int idx, int axis, float x, float y, float z) {
     rbx_call(rbx_gp_fn[4], xr, 4, fr, 3);
     static int told;
     if (told++ < 12) droid_log("roblox: gamepad axis %d (%.2f, %.2f, %.2f)", axis, x, y, z);
+}
+// ---- the keyboard as the pad on Home ----------------------------------------------------------
+// The Android app's Home moves on the pad: its D-pad is the hat axes 15 / 16 (the same values
+// rbx_gp_motion sends), Cross picks, Circle goes back. A keyboard press that the engine has
+// taken as a key is also sent that way while Home is showing and no text box has focus, so the
+// arrows / Enter / Escape work there as they do on the console's own app. The engine's stage
+// (rbx_stage) keeps this out of games, and rbx_text_focus keeps it out of text boxes.
+static int rbx_kb_held[256], rbx_kb_hat_x, rbx_kb_hat_y;
+static void rbx_kb_pad_send_hat(void) {
+    if (!rbx_gp_up) return;
+    rbx_gp_axis(6, 15, 0, 0, (float)rbx_kb_hat_x);
+    rbx_gp_axis(7, 16, 0, 0, (float)rbx_kb_hat_y);
+}
+static void rbx_kb_pad(unsigned usage, int down) {
+    if (usage < 256) {
+        if (rbx_kb_held[usage] == down) return;
+        rbx_kb_held[usage] = down;
+    }
+    switch (usage) {
+    case 0x4f: rbx_kb_hat_x = down ? 1 : (rbx_kb_hat_x > 0 ? 0 : rbx_kb_hat_x); rbx_kb_pad_send_hat(); break;  // Right
+    case 0x50: rbx_kb_hat_x = down ? -1 : (rbx_kb_hat_x < 0 ? 0 : rbx_kb_hat_x); rbx_kb_pad_send_hat(); break; // Left
+    case 0x51: rbx_kb_hat_y = down ? -1 : (rbx_kb_hat_y < 0 ? 0 : rbx_kb_hat_y); rbx_kb_pad_send_hat(); break; // Down
+    case 0x52: rbx_kb_hat_y = down ? 1 : (rbx_kb_hat_y > 0 ? 0 : rbx_kb_hat_y); rbx_kb_pad_send_hat(); break;  // Up
+    case 0x28: case 0x58: rbx_gp_button(96, down); break; // Enter / keypad Enter: Cross
+    case 0x29: rbx_gp_button(97, down); break;            // Escape: Circle (Back)
+    default: break;
+    }
+}
+static void rbx_kb_pad_release(void) {
+    if (!rbx_gp_up) {
+        memset(rbx_kb_held, 0, sizeof(rbx_kb_held));
+        rbx_kb_hat_x = rbx_kb_hat_y = 0;
+        return;
+    }
+    for (unsigned u = 0; u < 256; u++)
+        if (rbx_kb_held[u]) rbx_kb_pad(u, 0);
+    rbx_kb_hat_x = rbx_kb_hat_y = 0;
+    rbx_kb_pad_send_hat();
 }
 // uk/f$e.onGenericMotion: the left stick as axes 0 and 1 (x, -y), the right one (Z, RZ) as 11 and 14, the triggers 17 / 18, the hat 15 / 16
 static void rbx_gp_motion(const droid_input_event *e) {
@@ -717,11 +843,21 @@ static void rbx_gp_switch(int to_gamepad) {
 }
 // Leaving a game resets Roblox's input: its LuaApp makes a new DataModel, and the gamepad's
 // natives must be connected to it again (the pad's buttons then went nowhere until the app
-// restarted). release / disconnect / connect / the sticks' state, once the LuaApp is back.
+// restarted). release / disconnect / connect / the sticks' state. onLuaAppDidReturn() logs at
+// the start of the engine's own reset, from inside the engine's thread: connecting there was
+// reentrant, and the returned app's input manager was not made yet. It is done here instead,
+// after the reset, and once more soon after in case the app was still building its input.
+static int64_t rbx_gp_reconnect_at;
+static int rbx_gp_reconnect_tries;
+static void rbx_gp_home_returned(void) {
+    rbx_gp_reconnect_tries = 0;
+    rbx_gp_late = 0;
+    rbx_gp_reconnect_at = now_ms_i() + 1200; // (the new DataModel is still building its input)
+}
 static void rbx_gp_reconnect(void) {
-    if (!rbx_gp_mode || !rbx_gp_up) return;
-    rbx_gp_release_all();
+    if (!rbx_gp_mode) return;
     if (rbx_gp_up) {
+        rbx_gp_release_all();
         const uint64_t xr[3] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls, RBX_GP_DEV };
         rbx_call(rbx_gp_fn[5], xr, 3, NULL, 0);
         rbx_gp_up = 0;
@@ -730,9 +866,24 @@ static void rbx_gp_reconnect(void) {
     if (rbx_gp_up) rbx_gp_motion(&rbx_last_motion);
 }
 static void rbx_lua_app_tick(void) {
-    if (!__atomic_exchange_n(&rbx_lua_returned, 0, __ATOMIC_ACQ_REL)) return;
-    droid_log("roblox: the Lua app returned: connecting the gamepad again");
+    if (__atomic_exchange_n(&rbx_lua_returned, 0, __ATOMIC_ACQ_REL)) {
+        rbx_gp_home_returned();
+        droid_log("roblox: the Lua app returned: the gamepad reconnects when its input is ready");
+    }
+    if (!rbx_gp_reconnect_at || now_ms_i() < rbx_gp_reconnect_at) return;
+    rbx_gp_reconnect_at = 0;
+    if (!rbx_gp_mode) {
+        rbx_gp_reconnect_tries = 0;
+        rbx_gp_late = 0;
+        return;
+    }
+    rbx_gp_reconnect_tries++;
+    droid_log("roblox: connecting the gamepad to the returned Lua app (attempt %d)", rbx_gp_reconnect_tries);
     rbx_gp_reconnect();
+    if (rbx_gp_reconnect_tries < 3) // 1.2 s, 3 s, 6 s in: a different app load takes a different time
+        rbx_gp_reconnect_at = now_ms_i() + (rbx_gp_reconnect_tries == 1 ? 1800 : 3000);
+    else
+        rbx_gp_late = 1; // still nothing? the first button pressed later connects once more
 }
 // ---- RemoteInput (the debug tool, tools.txt "RemoteInput"): Roblox's pad driven from the PC -----
 // TCP port 9027, one line a command (each answered "ok"): "btn <Android keycode> <ms held>" (96 A,
@@ -1160,6 +1311,7 @@ static char *rbx_client_settings(void) {
 // ---- Roblox's text boxes: the console's keyboard (ps5_keyboard.c) instead of Android's IME. The text is never logged
 // (a password): only its length.
 int droid_keyboard_ask(const char *title, const char *initial, int max_chars, char *out, size_t out_room);
+int droid_keyboard_available(void); // ps5_keyboard.c: 0 when this firmware's IME module has no code
 typedef struct { int64_t handle; char initial[512]; } rbx_kb_job;
 static volatile int rbx_kb_busy, rbx_kb_ready, rbx_kb_stale, rbx_kb_k;
 static int64_t rbx_kb_handle;
@@ -1167,10 +1319,8 @@ static volatile long long rbx_kb_cur, rbx_kb_pend;
 static char rbx_kb_text[512], rbx_kb_pend_init[512];
 static void *rbx_kb_run(void *arg) {
     rbx_kb_job *j = arg;
-    typedef void (*pass_fn)(void *, void *, int64_t, void *, int32_t, int32_t);
-    typedef void (*one_fn)(void *, void *, int64_t);
     usleep(150000); // (the game has finished its show call)
-    char typed[512];
+    char typed[512] = "";
     int k;
     extern int droid_tool(const char *); // game_settings.c
     if (droid_tool("RbxKbTest")) {
@@ -1191,8 +1341,159 @@ static void *rbx_kb_run(void *arg) {
     return NULL;
 }
 void rbx_keyboard_open(long long handle, const char *initial);
+// ---- a text box edited by the physical keyboard ----------------------------------------------
+// The console's IME dialog is a pad-driven on-screen keyboard; a real keyboard attached to the
+// console should type straight into Roblox's text box instead (and some firmware's IME module has
+// empty slots, where the box used to close 150 ms after it was shown). Then the host keeps the box
+// and edits its text, and every change goes to the engine through the same natives RbxKeyboard's
+// EditText uses: syncTextboxTextAndCursorPosition2, nativePassText (isFinal 0),
+// nativeReturnPressedFromOnScreenKeyboard (Enter) and nativePassText (isFinal 1).
+static char rbx_text_buf[512];
+static int rbx_text_caret, rbx_text_dirty, rbx_text_enter, rbx_text_esc;
+static int64_t rbx_text_handle;
+
+static int rbx_text_len(void) { return (int)strlen(rbx_text_buf); }
+static int rbx_utf8_prev(int at) {
+    if (at <= 0) return 0;
+    at--;
+    while (at > 0 && ((unsigned char)rbx_text_buf[at] & 0xc0) == 0x80) at--;
+    return at;
+}
+static int rbx_utf8_next(int at) {
+    const int n = rbx_text_len();
+    if (at >= n) return n;
+    at++;
+    while (at < n && ((unsigned char)rbx_text_buf[at] & 0xc0) == 0x80) at++;
+    return at;
+}
+static void rbx_text_insert(int cp) {
+    char enc[4];
+    int n;
+    if (cp < 0x80) enc[0] = (char)cp, n = 1;
+    else if (cp < 0x800) enc[0] = (char)(0xc0 | (cp >> 6)), enc[1] = (char)(0x80 | (cp & 0x3f)), n = 2;
+    else if (cp < 0x10000)
+        enc[0] = (char)(0xe0 | (cp >> 12)), enc[1] = (char)(0x80 | ((cp >> 6) & 0x3f)),
+        enc[2] = (char)(0x80 | (cp & 0x3f)), n = 3;
+    else
+        enc[0] = (char)(0xf0 | (cp >> 18)), enc[1] = (char)(0x80 | ((cp >> 12) & 0x3f)),
+        enc[2] = (char)(0x80 | ((cp >> 6) & 0x3f)), enc[3] = (char)(0x80 | (cp & 0x3f)), n = 4;
+    const int len = rbx_text_len();
+    if (len + n >= (int)sizeof(rbx_text_buf)) return; // (the box's limit)
+    memmove(rbx_text_buf + rbx_text_caret + n, rbx_text_buf + rbx_text_caret,
+            (size_t)(len - rbx_text_caret + 1));
+    memcpy(rbx_text_buf + rbx_text_caret, enc, (size_t)n);
+    rbx_text_caret += n;
+    rbx_text_dirty = 1;
+}
+// 1: the text box took this key (so the engine's key input does not see it too)
+static int rbx_text_key(int keycode, int repeat) {
+    (void)repeat;
+    if (!rbx_text_edit) return 0;
+    if (rbx_text_enter || rbx_text_esc) return 1; // it is closing: no more edits
+    const int len = rbx_text_len();
+    switch (keycode) {
+    case 67: // DEL (backspace)
+        if (rbx_text_caret > 0) {
+            const int p = rbx_utf8_prev(rbx_text_caret);
+            memmove(rbx_text_buf + p, rbx_text_buf + rbx_text_caret, (size_t)(len - rbx_text_caret + 1));
+            rbx_text_caret = p;
+            rbx_text_dirty = 1;
+        }
+        return 1;
+    case 112: { // FORWARD_DEL
+        const int next = rbx_utf8_next(rbx_text_caret);
+        if (next > rbx_text_caret) {
+            memmove(rbx_text_buf + rbx_text_caret, rbx_text_buf + next, (size_t)(len - next + 1));
+            rbx_text_dirty = 1;
+        }
+        return 1;
+    }
+    case 21: rbx_text_caret = rbx_utf8_prev(rbx_text_caret); return 1; // DPAD_LEFT
+    case 22: rbx_text_caret = rbx_utf8_next(rbx_text_caret); return 1; // DPAD_RIGHT
+    case 122: rbx_text_caret = 0; return 1;                            // MOVE_HOME
+    case 123: rbx_text_caret = len; return 1;                          // MOVE_END
+    case 19: case 20: case 92: case 93: return 1;                      // up / down / page up / page down: one line
+    case 66: case 160: rbx_text_enter = 1; return 1;                   // Enter: the final text
+    case 111: rbx_text_esc = 1; return 1;                              // Escape: closed without it
+    default: break;
+    }
+    if (rbx_key_meta() & (0x02 | 0x1000 | 0x10000)) return 0; // Alt / Ctrl / Meta: the app's shortcut
+    const int cp = java_key_unicode(keycode, rbx_key_meta());
+    if (cp >= 32 && cp != 127) { // printable (a held key repeats too: Android's framework does)
+        rbx_text_insert(cp);
+        return 1;
+    }
+    return 0;
+}
+static void rbx_text_open(long long handle, const char *initial) {
+    rbx_text_handle = handle;
+    snprintf(rbx_text_buf, sizeof(rbx_text_buf), "%s", initial ? initial : "");
+    rbx_text_caret = rbx_text_len();
+    rbx_text_dirty = rbx_text_enter = rbx_text_esc = 0;
+    rbx_text_edit = 1;
+    droid_log("keyboard: the physical keyboard edits the text box (%d character(s))", rbx_text_caret);
+}
+static void rbx_text_close(void) {
+    rbx_text_edit = 0;
+    // (the buffer and the caret stay: the main loop may still be sending them; rbx_text_open
+    // resets them for the next box)
+    memset(rbx_key_text, 0, sizeof(rbx_key_text));
+}
+static void rbx_text_send(int final) { // 0: as typed, 1: Enter (final), 2: Escape (cancelled)
+    typedef void (*pass_fn)(void *, void *, int64_t, void *, int32_t, int32_t);
+    typedef void (*one_fn)(void *, void *, int64_t);
+    typedef void (*sync_fn)(void *, void *, void *, int32_t);
+    // (a copy: hideKeyboard may close the box on the engine's thread while this runs)
+    char text[sizeof(rbx_text_buf)];
+    memcpy(text, rbx_text_buf, sizeof(text));
+    const int caret = rbx_text_caret;
+    pass_fn pass = (pass_fn)exported("Java_com_roblox_engine_jni_NativeGLInterface_nativePassText");
+    one_fn ret = (one_fn)exported("Java_com_roblox_engine_jni_NativeGLInterface_nativeReturnPressedFromOnScreenKeyboard");
+    one_fn rel = (one_fn)exported("Java_com_roblox_engine_jni_NativeGLInterface_nativeReleaseFocus");
+    sync_fn sync = (sync_fn)exported("Java_com_roblox_engine_jni_NativeGLInterface_syncTextboxTextAndCursorPosition2");
+    void *cenv = env;
+    void *cls = strdup("com/roblox/engine/jni/NativeGLInterface");
+    int chars = 0;
+    for (int i = 0; i < caret && text[i]; i++) chars += ((unsigned char)text[i] & 0xc0) != 0x80;
+    if (final == 2) {
+        if (rel) rel(cenv, cls, rbx_text_handle);
+        droid_log("keyboard: closed without text (Escape)");
+        return;
+    }
+    if (!pass) return;
+    void *s = jni->NewStringUTF(&jni, text);
+    if (sync) sync(cenv, cls, s, chars);
+    pass(cenv, cls, rbx_text_handle, s, 0, chars); // as the user typed it
+    if (final) {
+        if (ret) ret(cenv, cls, rbx_text_handle);             // Enter (RbxKeyboard$b.onEditorAction)
+        pass(cenv, cls, rbx_text_handle, s, 1, chars);        // the final text
+        droid_log("keyboard: the text box got its %d character(s)", chars);
+    }
+    memset(text, 0, sizeof(text));
+}
+static void rbx_kb_open_pending(void) {
+    if (!rbx_kb_pend || rbx_kb_stale) return;
+    const long long h = rbx_kb_pend;
+    rbx_kb_pend = 0;
+    rbx_keyboard_open(h, rbx_kb_pend_init);
+}
+static void rbx_text_poll(void) {
+    if (!rbx_text_edit) return;
+    if (rbx_text_esc || rbx_text_enter) {
+        rbx_text_send(rbx_text_esc ? 2 : 1);
+        rbx_text_close();
+        rbx_text_focus = 0;
+        rbx_kb_busy = 0;
+        rbx_kb_open_pending();
+        return;
+    }
+    if (!rbx_text_dirty) return;
+    rbx_text_dirty = 0;
+    rbx_text_send(0);
+}
 // on the host's main loop thread: the answer to Roblox, as its Java keyboard does (RbxKeyboard.k + a + b)
 static void rbx_kb_poll(void) {
+    rbx_text_poll();
     if (!rbx_kb_ready) return;
     rbx_kb_ready = 0;
     typedef void (*pass_fn)(void *, void *, int64_t, void *, int32_t, int32_t);
@@ -1221,14 +1522,22 @@ static void rbx_kb_poll(void) {
     }
     memset(rbx_kb_text, 0, sizeof(rbx_kb_text));
     rbx_kb_busy = 0;
-    if (rbx_kb_pend && !rbx_kb_stale) { // another text box asked while this one was answered: its keyboard now
-        const long long h = rbx_kb_pend;
-        rbx_kb_pend = 0;
-        rbx_keyboard_open(h, rbx_kb_pend_init);
-    }
+    rbx_kb_open_pending(); // another text box asked while this one was answered: its keyboard now
 }
-void rbx_keyboard_hidden(void) { rbx_kb_stale = 1; rbx_kb_pend = 0; } // from java_layer.c: NativeGLJavaInterface.hideKeyboard
+void rbx_keyboard_hidden(void) { // from java_layer.c: NativeGLJavaInterface.hideKeyboard
+    if (rbx_text_edit) { // the app closed the box itself (a game script, a new UI): not the keyboard's answer
+        rbx_text_close();
+        rbx_kb_busy = 0;
+    }
+    rbx_kb_stale = 1;
+    rbx_kb_pend = 0;
+    rbx_text_focus = 0; // the keys are the app's again
+}
 void rbx_keyboard_open(long long handle, const char *initial) { // from java_layer.c: NativeGLJavaInterface.showKeyboard
+    if (!rbx_text_focus) {
+        rbx_text_focus = 1;
+        rbx_kb_pad_release(); // (a key held on Home is not a pad press in the text box)
+    }
     if (__sync_lock_test_and_set(&rbx_kb_busy, 1)) { // one at a time (the engine shows it again at once)
         if (handle != rbx_kb_cur) { // another text box: after this one
             rbx_kb_pend = handle;
@@ -1237,6 +1546,14 @@ void rbx_keyboard_open(long long handle, const char *initial) { // from java_lay
         return;
     }
     rbx_kb_cur = handle;
+    // A physical keyboard edits the box itself (typing works in every text box and every game);
+    // without one, the console's IME dialog types it, as before (and if neither, the box stays
+    // empty rather than closing at once).
+    if (ps5_input_keyboard_count() > 0 || !droid_keyboard_available()) {
+        rbx_kb_stale = 0;
+        rbx_text_open(handle, initial);
+        return;
+    }
     rbx_kb_job *j = calloc(1, sizeof(*j));
     pthread_t t;
     if (!j) { rbx_kb_busy = 0; return; }
@@ -1720,7 +2037,14 @@ void gameactivity_run(so_module *mod, void (*poll)(void (*)(const droid_input_ev
     ga_activity = activity;
     ga_handle = handle;
     touch_fn = guest_of(registered("onTouchEventNative"));
-    // the touches, 120 times a second; every 20 s for the first 2 minutes: what every thread is doing
+    // GameActivity's key entry points: the same ones Roblox's GamepadService and text boxes
+    // listen on (its Java MainGameActivity passes every KeyEvent to them).
+    ga_key_down_fn = guest_of(registered("onKeyDownNative"));
+    ga_key_up_fn = guest_of(registered("onKeyUpNative"));
+    // A phone shows its soft keyboard only with a real one attached; InputDevice.getDeviceIds
+    // lists the console's keyboard only once its module answered.
+    java_input_keyboard_present(ps5_input_keyboard_count() > 0);
+    // the touches, 120 times a second; a thread report 20 s in (tools.txt "RbxThreads": all of them)
     for (int s = 1;; s++) {
         sceKernelUsleep(1000000 / 120);
         if (poll) poll(ga_input);
@@ -1770,7 +2094,10 @@ void gameactivity_run(so_module *mod, void (*poll)(void (*)(const droid_input_ev
             if (on_resume) on_resume(env, activity, handle);
             droid_log("roblox: window events sent again (RbxResend)");
         }
-        if (s % 2400 == 0 && s <= 14400) {
+        // One dump at 20 s is enough to see what every thread was doing; the rest were seven more
+        // stop-the-world reports (each logging hundreds of lines to the console's disk) in the
+        // first two minutes, felt as hitches while the app loaded. tools.txt "RbxThreads" has all.
+        if (s == 2400 || (s % 2400 == 0 && s <= 14400 && droid_tool("RbxThreads"))) {
             droid_log("gameactivity: %d s in: what every thread is doing:", s / 120);
             arm_threads_report();
         }

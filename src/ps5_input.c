@@ -242,6 +242,8 @@ int ps5_input_open(void) {
     return kb_count > 0 || mice[0] >= 0 || mice[1] >= 0 || mice[2] >= 0 || mice[3] >= 0;
 }
 
+int ps5_input_keyboard_count(void) { return kb_count; }
+
 static void kb_apply_union(const uint8_t *now, const ps5_input_handlers *h) {
     if (!h || !h->key) {
         memcpy(kb_down, now, sizeof(kb_down));
@@ -411,5 +413,6 @@ void ps5_input_poll(const ps5_input_handlers *handlers) {
 
 int ps5_input_open(void) { return 0; }
 void ps5_input_poll(const ps5_input_handlers *handlers) { (void)handlers; }
+int ps5_input_keyboard_count(void) { return 0; }
 
 #endif

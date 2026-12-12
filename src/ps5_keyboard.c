@@ -83,6 +83,10 @@ static int ime_find(void) {
     return 1;
 }
 
+// Is the console's own keyboard there at all? (Some firmware has the module's slots empty; the
+// host then edits a Roblox text box with the physical keyboard itself.)
+int droid_keyboard_available(void) { return ime_find(); }
+
 // UTF-8 <-> UTF-16 (the Basic Multilingual Plane and surrogate pairs)
 static size_t to_utf16(const char *s, uint16_t *out, size_t room) {
     size_t n = 0;
@@ -181,5 +185,6 @@ int droid_keyboard_ask(const char *title, const char *initial, int max_chars, ch
     if (out_room) out[0] = 0;
     return -1;
 }
+int droid_keyboard_available(void) { return 0; }
 
 #endif

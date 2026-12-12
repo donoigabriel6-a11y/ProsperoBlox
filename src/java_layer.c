@@ -5017,6 +5017,11 @@ void java_free_event(jobject o) {
 
 jobject java_key_event(int action, int keycode, int source, int device, int repeat, int64_t time_ns,
                        int64_t down_ns) {
+    return java_key_event_meta(action, keycode, source, device, repeat, 0, time_ns, down_ns);
+}
+
+jobject java_key_event_meta(int action, int keycode, int source, int device, int repeat, int meta,
+                            int64_t time_ns, int64_t down_ns) {
     jobj *o = new_obj(KE);
     key_data *k = calloc(1, sizeof(*k));
     k->action = action;
@@ -5024,6 +5029,7 @@ jobject java_key_event(int action, int keycode, int source, int device, int repe
     k->source = source;
     k->device = device;
     k->repeat = repeat;
+    k->meta = meta;
     k->time = time_ns;
     k->down_time = down_ns;
     o->buf = (char *)k;
@@ -5138,20 +5144,84 @@ static jvalue ke_action(jobject s, const jvalue *a) { (void)a; key_data *k = key
 static jvalue ke_keycode(jobject s, const jvalue *a) { (void)a; key_data *k = key_of(s); return I(k ? k->keycode : 0); }
 static jvalue ke_repeat(jobject s, const jvalue *a) { (void)a; key_data *k = key_of(s); return I(k ? k->repeat : 0); }
 static jvalue ke_meta(jobject s, const jvalue *a) { (void)a; key_data *k = key_of(s); return I(k ? k->meta : 0); }
+static jvalue ke_modifiers(jobject s, const jvalue *a) {
+    (void)a;
+    key_data *k = key_of(s);
+    // Android's getModifiers() is the meta state's modifier bits (shift / alt / sym / ctrl / meta).
+    return I(k ? (k->meta & (0x01 | 0x02 | 0x04 | 0x1000 | 0x10000)) : 0);
+}
+// KeyEvent.getUnicodeChar(metaState): Android's US key character map, for the hardware keyboard
+// (letters and digits with Shift / Caps Lock, the punctuation a US layout puts on those keys).
+static int ke_unicode_of(int keycode, int meta) {
+    const int shift = (meta & 0x01) != 0, caps = (meta & 0x100000) != 0;
+    if (keycode >= 7 && keycode <= 16) { // 0..9
+        static const char plain[] = "0123456789", shifted[] = ")!@#$%^&*(";
+        return (unsigned char)(shift ? shifted[keycode - 7] : plain[keycode - 7]);
+    }
+    if (keycode >= 29 && keycode <= 54) { // A..Z
+        const int c = 'a' + (keycode - 29);
+        return shift != caps ? c - 'a' + 'A' : c;
+    }
+    if (keycode >= 144 && keycode <= 153) return '0' + (keycode - 144); // keypad 0..9
+    switch (keycode) {
+    case 55: return shift ? '<' : ',';
+    case 56: return shift ? '>' : '.';
+    case 61: return '\t';
+    case 62: return ' ';
+    case 66: return '\n';
+    case 68: return shift ? '~' : '`';
+    case 69: return shift ? '_' : '-';
+    case 70: return shift ? '+' : '=';
+    case 71: return shift ? '{' : '[';
+    case 72: return shift ? '}' : ']';
+    case 73: return shift ? '|' : '\\';
+    case 74: return shift ? ':' : ';';
+    case 75: return shift ? '"' : '\'';
+    case 76: return shift ? '?' : '/';
+    case 77: return '@';
+    case 81: return '+';
+    case 154: return '/';
+    case 155: return '*';
+    case 156: return '-';
+    case 157: return '+';
+    case 158: return '.';
+    case 159: return ',';
+    case 160: return '\n';
+    case 161: return '=';
+    default: return 0;
+    }
+}
+int java_key_unicode(int keycode, int meta) { return ke_unicode_of(keycode, meta); }
+// KeyEvent.getCharacters(): the text a key types ("" when it types none), as Android's.
+static jvalue ke_chars(jobject s, const jvalue *a) {
+    (void)a;
+    key_data *k = key_of(s);
+    const int cp = k ? ke_unicode_of(k->keycode, k->meta) : 0;
+    if (cp < 32 || cp == 127) return L(jstr(""));
+    char u[5] = "";
+    if (cp < 0x80) u[0] = (char)cp;
+    else if (cp < 0x800) u[0] = (char)(0xc0 | (cp >> 6)), u[1] = (char)(0x80 | (cp & 0x3f));
+    else u[0] = (char)(0xe0 | (cp >> 12)), u[1] = (char)(0x80 | ((cp >> 6) & 0x3f)),
+         u[2] = (char)(0x80 | (cp & 0x3f));
+    return L(jstr(u));
+}
 static jvalue ke_unicode(jobject s, const jvalue *a) {
     (void)a;
     key_data *k = key_of(s);
-    if (!k) return I(0);
-    if (k->keycode == 62) return I(' ');           // SPACE
-    if (k->keycode == 66) return I('\n');          // ENTER
-    return I(0);
+    return I(k ? ke_unicode_of(k->keycode, k->meta) : 0);
+}
+static jvalue ke_unicode_meta(jobject s, const jvalue *a) {
+    key_data *k = key_of(s);
+    return I(k ? ke_unicode_of(k->keycode, a[0].i) : 0);
 }
 static jvalue ke_char_map(jobject s, const jvalue *a) { (void)s; (void)a; return L((jobject)new_obj("android/view/KeyCharacterMap")); }
 
-// InputDevice: 1 touchscreen, 2 DualSense
-static jobject devices[3];
+// InputDevice: 1 touchscreen, 2 DualSense, 3 the keyboard (when one is attached)
+static jobject devices[4];
+static int input_keyboard_present;
+void java_input_keyboard_present(int present) { input_keyboard_present = present != 0; }
 static jobject input_device(int id) {
-    if (id < 1 || id > 2) return NULL;
+    if (id < 1 || id > 3 || (id == 3 && !input_keyboard_present)) return NULL;
     if (!devices[id]) {
         jobj *d = new_obj(ID);
         d->mark = id;
@@ -5162,29 +5232,41 @@ static jobject input_device(int id) {
 static int device_id(jobject s) { jobj *j = as_obj(s); return j ? (int)j->mark : 0; }
 static jvalue id_ids(jobject s, const jvalue *a) {
     (void)s; (void)a;
-    jintArray arr = jni->NewIntArray(&jni, 2);
-    jint ids[2] = { 1, 2 };
-    jni->SetIntArrayRegion(&jni, arr, 0, 2, ids);
+    jint ids[3] = { 1, 2, 3 };
+    const jsize n = input_keyboard_present ? 3 : 2;
+    jintArray arr = jni->NewIntArray(&jni, n);
+    jni->SetIntArrayRegion(&jni, arr, 0, n, ids);
     return L((jobject)arr);
 }
 static jvalue id_get(jobject s, const jvalue *a) { (void)s; return L(input_device(a[0].i)); }
 static jvalue id_id(jobject s, const jvalue *a) { (void)a; return I(device_id(s)); }
 static jvalue id_name(jobject s, const jvalue *a) {
     (void)a;
-    return L(jstr(device_id(s) == 2 ? "DualSense Wireless Controller" : "pixel-touchscreen"));
+    const int id = device_id(s);
+    return L(jstr(id == 2 ? "DualSense Wireless Controller" : id == 3 ? "PS5 Keyboard" : "pixel-touchscreen"));
 }
 static jvalue id_descriptor(jobject s, const jvalue *a) {
     (void)a;
-    return L(jstr(device_id(s) == 2 ? "pixel-dualsense-0" : "pixel-touchscreen-0"));
+    const int id = device_id(s);
+    return L(jstr(id == 2 ? "pixel-dualsense-0" : id == 3 ? "pixel-keyboard-0" : "pixel-touchscreen-0"));
 }
-static jvalue id_vendor(jobject s, const jvalue *a) { (void)a; return I(device_id(s) == 2 ? 0x054c : 0); }
-static jvalue id_product(jobject s, const jvalue *a) { (void)a; return I(device_id(s) == 2 ? 0x0ce6 : 0); }
+static jvalue id_vendor(jobject s, const jvalue *a) { (void)a; return I(device_id(s) == 1 ? 0 : 0x054c); }
+static jvalue id_product(jobject s, const jvalue *a) {
+    (void)a;
+    const int id = device_id(s);
+    return I(id == 2 ? 0x0ce6 : id == 3 ? 0x0001 : 0);
+}
 static jvalue id_sources(jobject s, const jvalue *a) {
     (void)a;
-    return I(device_id(s) == 2 ? (0x401 | 0x1000010) : 0x1002); // GAMEPAD|JOYSTICK : TOUCHSCREEN
+    const int id = device_id(s);
+    return I(id == 2 ? (0x401 | 0x1000010) : id == 3 ? 0x101 : 0x1002); // GAMEPAD|JOYSTICK : KEYBOARD : TOUCHSCREEN
 }
 static jvalue id_supports(jobject s, const jvalue *a) { return Z((id_sources(s, a).i & a[0].i) == a[0].i); }
-static jvalue id_keyboard(jobject s, const jvalue *a) { (void)a; return I(device_id(s) == 2 ? 1 : 0); } // NON_ALPHABETIC
+static jvalue id_keyboard(jobject s, const jvalue *a) {
+    (void)a;
+    const int id = device_id(s);
+    return I(id == 3 ? 2 : id == 2 ? 1 : 0); // ALPHABETIC / NON_ALPHABETIC / NONE
+}
 static jvalue id_false(jobject s, const jvalue *a) { (void)s; (void)a; return Z(0); }
 static jvalue id_true(jobject s, const jvalue *a) { (void)s; (void)a; return Z(1); }
 static jvalue id_controller(jobject s, const jvalue *a) { (void)a; return I(device_id(s) == 2 ? 1 : 0); }
@@ -5218,9 +5300,9 @@ static void list_push(jobj *l, jobject v);
 static jvalue id_ranges(jobject s, const jvalue *a) {
     (void)a;
     static const int pad_axes_list[] = { 0, 1, 11, 14, 15, 16, 17, 18, 22, 23 }, touch_axes[] = { 0, 1, 2, 3 };
-    const int pad = device_id(s) == 2;
+    const int dev = device_id(s), pad = dev == 2, n = pad ? 10 : dev == 3 ? 0 : 4;
     jobj *list = new_list("java/util/ArrayList");
-    for (int i = 0; i < (pad ? 10 : 4); i++) {
+    for (int i = 0; i < n; i++) {
         jvalue arg[1];
         arg[0].i = pad ? pad_axes_list[i] : touch_axes[i];
         jvalue r = id_range(s, arg);
@@ -6820,8 +6902,10 @@ static const jmeth methods[] = {
     { KE, "getKeyCode", "()I", ke_keycode },
     { KE, "getRepeatCount", "()I", ke_repeat },
     { KE, "getMetaState", "()I", ke_meta },
+    { KE, "getModifiers", "()I", ke_modifiers },
     { KE, "getUnicodeChar", "()I", ke_unicode },
-    { KE, "getUnicodeChar", "(I)I", ke_unicode },
+    { KE, "getUnicodeChar", "(I)I", ke_unicode_meta },
+    { KE, "getCharacters", "()Ljava/lang/String;", ke_chars },
     { KE, "getScanCode", "()I", ie_zero },
     { KE, "getFlags", "()I", ie_zero },
     { KE, "getDownTime", "()J", ie_down_time },

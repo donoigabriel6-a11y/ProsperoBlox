@@ -127,6 +127,7 @@ Write tool names, one per line, in `tools.txt` in the game's folder on the conso
 | `TexSpy` | texture formats and uploads |
 | `ShotBox` | screenshots into the game's folder |
 | `FlipMeter`, `FlipRate` | frame pacing |
+| `RbxThreads` | the thread report again every 20 s (Roblox's first two minutes) |
 
 `xtool.txt` in the game's folder traces functions of the game's own code by library + offset
 (arguments and results in the log); see `src/arm_trace.c`.

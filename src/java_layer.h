@@ -39,6 +39,14 @@ jobject java_motion_event(int action, int source, int device, int count, const i
                           const float *y, const float *axes, int64_t time_ns, int64_t down_ns);
 jobject java_key_event(int action, int keycode, int source, int device, int repeat, int64_t time_ns,
                        int64_t down_ns);
+// The same with Android's meta state (META_SHIFT_ON 1, ALT 2, CTRL 0x1000, META 0x10000,
+// CAPS_LOCK 0x100000): the event's getMetaState / getModifiers / getUnicodeChar use it.
+jobject java_key_event_meta(int action, int keycode, int source, int device, int repeat, int meta,
+                            int64_t time_ns, int64_t down_ns);
+// Whether a physical keyboard is attached (InputDevice.getDeviceIds lists it).
+void java_input_keyboard_present(int present);
+// Android's US key character map: the character a keycode makes with this meta state (0: none).
+int java_key_unicode(int keycode, int meta);
 
 // java.nio direct ByteBuffers (address + capacity).
 jobject java_new_direct_buffer(void *address, int64_t capacity);

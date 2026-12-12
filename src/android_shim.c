@@ -534,10 +534,23 @@ static int log_min_prio(void) {
 
 void rbx_signin_hint(int challenge); // gameactivity_host.c
 void rbx_lua_app_returned(void);     // gameactivity_host.c: the gamepad connects again
+void rbx_stage_changed(int stage);   // gameactivity_host.c: Home vs a game
+// Roblox's own stage lines: "setStage: (stage:LuaApp)" / "(stage:UGCGame)", and launchUGCGame's
+// "(stage:InitializedLuaApp)". The pad / keyboard routing and the gamepad's reconnect follow it.
+static void rbx_stage_from_log(const char *text) {
+    const char *p = strstr(text, "(stage:");
+    if (!p) return;
+    p += 7;
+    if (!strncmp(p, "UGCGame", 7)) rbx_stage_changed(2);
+    else if (!strncmp(p, "LuaApp", 6)) rbx_stage_changed(1);
+    else if (!strncmp(p, "InitializedLuaApp", 16))
+        rbx_stage_changed(strstr(text, "launchUGCGame") ? 2 : 1); // (launchUGCGame logs this stage)
+}
 int __android_log_write(int prio, const char *tag, const char *text) {
     if (tag && text && tag[0] == 'R' && !strcmp(tag, "Roblox")) { // (Roblox's own log lines)
         if (strstr(text, "onLuaAppDidReturn()"))
             rbx_lua_app_returned(); // its input was reset with the game's DataModel
+        if (strstr(text, "(stage:")) rbx_stage_from_log(text);
         if (strstr(text, "type(APP_READY")) {
             if (strstr(text, "data(ChallengeHybridWebView)")) rbx_signin_hint(1);
             else if (strstr(text, "data(Landing)") || strstr(text, "data(Login)")) rbx_signin_hint(0);
