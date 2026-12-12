@@ -18,6 +18,9 @@ set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 root=${HYDROID_BUILD_ROOT:-$HOME/ps5/hydroid-build}
+# The PS5_Vulkan revision the published RADV driver is built with: the link
+# recipe and the driver's SDK must match (the same pin as build.yml).
+ps5_vulkan_commit=7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc
 
 vk=$root/PS5_Vulkan
 payload_fork=$root/PS5_PayloadSDK
@@ -63,6 +66,11 @@ mkdir -p "$root"
 if [[ ! -d $vk/.git ]]; then
     say "Cloning PS5_Vulkan"
     git clone --depth 1 https://github.com/Mihawk-99/PS5_Vulkan.git "$vk"
+fi
+if [[ $(git -C "$vk" rev-parse HEAD) != "$ps5_vulkan_commit" ]]; then
+    say "Checking out the pinned PS5_Vulkan revision"
+    git -C "$vk" fetch --depth 1 origin "$ps5_vulkan_commit"
+    git -C "$vk" checkout --detach FETCH_HEAD
 fi
 if [[ ! -d $payload_fork/.git ]]; then
     say "Cloning the pinned PS5 payload SDK fork"
