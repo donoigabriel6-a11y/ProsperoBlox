@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Build the PS5 title on a local Ubuntu 24.04 host (native or WSL2), following
+# the same steps as .github/workflows/build.yml:
+#   PS5_Vulkan's toolchain, payload SDK, signing tool and runtime;
+#   Vulkan headers (compile only, no RADV); ps5-opengl; the Android NDK;
+#   Boost, dynarmic and astc-encoder; then title/build-title.sh.
+#
+# No RADV is built: the title links with Vulkan off and the game uses GLES.
+# No FFmpeg is built: the video player is stubbed (as in CI).
+#
+#   bash tools/build-local.sh
+#
+# Downloads and build trees go under $HYDROID_BUILD_ROOT
+# (default ~/ps5/hydroid-build), except PS5_Vulkan's own .deps cache.
+# Needs ~10 GB free and a few GB of RAM.
+set -euo pipefail
+
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+root=${HYDROID_BUILD_ROOT:-$HOME/ps5/hydroid-build}
+
+vk=$root/PS5_Vulkan
+payload_fork=$root/PS5_PayloadSDK
+sdk=$vk/.deps/native/ps5-payload-sdk
+ndk=$root/android-ndk-r27c
+opengl_sdk=$root/ps5-opengl-sdk/sdk
+vulkan_headers=$root/vulkan-headers/include
+boost=$root/boost
+dyn_src=$root/dynarmic
+dyn_out=$root/build-dynarmic
+astc_src=$root/astc-encoder
+astc_out=$root/build-astc-ps5
+mbedtls_src=$root/mbedtls
+mbedtls_out=$root/build-mbedtls
+
+say() { printf '==> %s\n' "$*"; }
+
+[[ $(uname -s) == Linux ]] || {
+    echo "run this inside Ubuntu 24.04 (WSL2 or native Linux)" >&2
+    exit 2
+}
+
+# 1. Host packages. The script installs them if any are missing.
+missing=()
+for command in git curl wget unzip zip tar make python3 \
+    clang-18 clang++-18 lld-18 llvm-ar-18 llvm-ranlib-18 llvm-nm-18 \
+    llvm-readelf-18 cmake ninja; do
+    command -v "$command" >/dev/null || missing+=("$command")
+done
+if (( ${#missing[@]} )); then
+    say "Missing host packages: ${missing[*]}"
+    say "Installing them with apt (sudo will ask for your password)"
+    sudo apt-get update
+    sudo apt-get install -y \
+        clang-18 lld-18 llvm-18 libclang-rt-18-dev \
+        cmake ninja-build python3-mako python3-markupsafe \
+        git curl wget zip unzip make rsync
+fi
+
+mkdir -p "$root"
+
+# 2. PS5_Vulkan: its toolchain, payload SDK, signing tool and runtime.
+if [[ ! -d $vk/.git ]]; then
+    say "Cloning PS5_Vulkan"
+    git clone --depth 1 https://github.com/Mihawk-99/PS5_Vulkan.git "$vk"
+fi
+if [[ ! -d $payload_fork/.git ]]; then
+    say "Cloning the pinned PS5 payload SDK fork"
+    git clone https://github.com/Mihawk-99/PS5_PayloadSDK.git "$payload_fork"
+fi
+say "Installing the payload SDK and zlib"
+PS5_PAYLOAD_SDK_FORK=$payload_fork bash "$vk/tools/setup-native-dependencies.sh"
+say "Building the clean-room libc and ps5-native-tool"
+(cd "$vk" && bash tools/rebuild-libc.sh)
+# title/build-title.sh signs with build/host/ps5-native-tool; the runtime
+# reproducer compiled the same tool into build/runtime-shim.
+mkdir -p "$vk/build/host"
+cp "$vk/build/runtime-shim/ps5-native-tool" "$vk/build/host/ps5-native-tool"
+
+# 3. Vulkan headers for the Vulkan bridge's compile. No RADV archive, so
+#    vk_ps5.c's weak vk_icdGetInstanceProcAddr leaves Vulkan off at run time.
+if [[ ! -f $vulkan_headers/vulkan/vulkan.h ]]; then
+    say "Fetching Vulkan headers"
+    git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Headers.git "$root/vulkan-headers"
+fi
+
+# 4. ps5-opengl SDK 1.0.2, restored to the layout the build expects.
+if [[ ! -f $opengl_sdk/lib/libPS5OpenGL.a ]]; then
+    say "Downloading ps5-opengl SDK 1.0.2"
+    opengl_raw=$root/ps5-opengl-sdk-raw
+    mkdir -p "$opengl_raw"
+    wget -q https://github.com/darkxex/ps5-opengl/releases/download/v1.0.2/ps5-opengl-sdk-1.0.2.tar.gz \
+        -O "$root/ps5-opengl.tar.gz"
+    tar -xzf "$root/ps5-opengl.tar.gz" -C "$opengl_raw" --strip-components=1
+    mkdir -p "$opengl_sdk"
+    cp -r "$opengl_raw/sdk/." "$opengl_sdk/"
+fi
+
+# 5. Android NDK r27c.
+if [[ ! -d $ndk ]]; then
+    say "Downloading Android NDK r27c"
+    wget -q https://dl.google.com/android/repository/android-ndk-r27c-linux.zip \
+        -O "$root/ndk.zip"
+    unzip -q "$root/ndk.zip" -d "$root"
+    rm -f "$root/ndk.zip"
+fi
+
+# 6. Build-time dependencies. build-title.sh builds mbedTLS itself; these are
+#    the sources it needs to exist first.
+if [[ ! -f $boost/boost/version.hpp ]]; then
+    say "Fetching Boost headers"
+    bash "$repo/third_party/fetch-boost.sh" "$boost"
+fi
+if [[ ! -d $dyn_src/.git ]]; then
+    say "Cloning dynarmic"
+    git clone --depth 1 https://github.com/lioncash/dynarmic.git "$dyn_src"
+fi
+if [[ ! -d $astc_src/Source ]]; then
+    say "Cloning astc-encoder 4.8.0"
+    git clone --depth 1 -b 4.8.0 https://github.com/ARM-software/astc-encoder.git "$astc_src"
+fi
+
+# 7. The title.
+say "Building the PS5 title (GLES; video player disabled)"
+cd "$repo"
+PS5_VULKAN=$vk \
+PS5_PAYLOAD_SDK=$sdk \
+PS5_OPENGL_PREFIX=$opengl_sdk \
+VULKAN_HEADERS=$vulkan_headers \
+ANDROID_NDK=$ndk \
+BOOST_DIR=$boost \
+DYNARMIC_SRC=$dyn_src \
+DYNARMIC_OUT=$dyn_out \
+ASTC_SRC=$astc_src \
+ASTC_PS5_OUT=$astc_out \
+MBEDTLS_SRC=$mbedtls_src \
+MBEDTLS_OUT=$mbedtls_out \
+SKIP_FFMPEG=1 \
+bash title/build-title.sh
+
+title=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["titleId"])' \
+    "$repo/title/sce_sys/param.json")
+say "Done: $repo/dist/$title"
+say "Copy that folder to the console's /data/homebrew/ (FTP)."

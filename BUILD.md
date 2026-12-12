@@ -26,6 +26,21 @@ variables above when yours are elsewhere.
 
 ## 2. Build the engine
 
+### One command (Ubuntu 24.04 or WSL2)
+
+```bash
+bash tools/build-local.sh
+```
+
+This follows the CI steps: it installs the apt packages it needs, fetches PS5_Vulkan,
+the payload SDK, ps5-opengl, the Android NDK, Vulkan headers, Boost, dynarmic and
+astc-encoder, builds the signing tool and runtime, then builds the title. Downloads and
+build trees go under `~/ps5/hydroid-build` (set `HYDROID_BUILD_ROOT` to change that).
+No RADV and no FFmpeg are built: Vulkan is off (the game runs on GLES) and the video
+player is stubbed, as in CI.
+
+### By hand
+
 ```bash
 bash third_party/fetch-boost.sh
 bash title/build-title.sh
