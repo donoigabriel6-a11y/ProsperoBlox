@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build Android as a PS5 title: dist/<titleId>/ with a signed eboot.bin.
-# Same link as VLC's ps5/build-title.sh (PS5_Vulkan's title recipe), no RADV;
-# OpenGL from ps5-opengl (blackbearreloaded/ps5-opengl SDK, GPL-3.0-or-later).
+# Same link as VLC's ps5/build-title.sh (PS5_Vulkan's title recipe), plus the
+# RADV (Vulkan) archive when it is present and OpenGL ES from ps5-opengl
+# (blackbearreloaded/ps5-opengl SDK, GPL-3.0-or-later) either way.
 #
 #   bash title/build-title.sh                       (test game)
 #   GAME=endless-tunnel bash title/build-title.sh   (+ games/<name>: lib/libgame.so)
@@ -161,6 +162,10 @@ if [[ -f $radv_src ]]; then
     radv_archive=$radv_iso/libvulkan_radeon.ps5.a
     radv_inputs=(-u vk_icdGetInstanceProcAddr)
 else
+    if [[ -n ${REQUIRE_RADV:-} ]]; then
+        echo "!! RADV is required (REQUIRE_RADV) but $radv_src is missing" >&2
+        exit 2
+    fi
     echo "==> RADV not built: Vulkan off, OpenGL ES only"
     # The link recipe wants an archive to link whole; the archive tool refuses
     # an empty one, so a one-object archive stands in for RADV.

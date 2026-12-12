@@ -3,8 +3,9 @@
 
 #include <vulkan/vulkan.h>
 
-// Android's libvulkan.so for ARM code (vulkan_bridge.c). Off unless /app0/data/vulkan
-// exists (or DROID_VULKAN=1): the game then falls back to GLES.
+// Android's libvulkan.so for ARM code (vulkan_bridge.c). On when the game's
+// renderer is not GLES and the host has Vulkan (RADV linked); DROID_GLES=1
+// turns it off (PC tests). Otherwise the game falls back to GLES.
 int vk_bridge_enabled(void);
 void *vk_bridge_dlsym(const char *name); // an ARM-callable command, or NULL
 

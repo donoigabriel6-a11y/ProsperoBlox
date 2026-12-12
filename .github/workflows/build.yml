@@ -149,10 +149,11 @@ jobs:
 
       - name: Set up Vulkan headers
         run: |
-          # A full PS5_Vulkan build publishes Vulkan headers next to the RADV
-          # archive. CI skips the heavy Mesa driver, so the Vulkan bridge's
-          # compile gets upstream's headers; without RADV the title links with
-          # Vulkan off and runs the game on GLES.
+          # The published RADV archive carries its own static driver, not the
+          # Vulkan headers the bridge compiles against: take those from
+          # upstream. title/build-title.sh links RADV when the archive from
+          # the step above is there; REQUIRE_RADV makes a missing driver fail
+          # the job rather than ship a GLES-only build.
           git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Headers.git /opt/vulkan-headers
 
       - name: Set up ps5-opengl SDK
@@ -207,6 +208,10 @@ jobs:
           bash third_party/build-astc.sh ps5 /opt/astc-ps5-obj env PS5_PAYLOAD_SDK="$PS5_PAYLOAD_SDK" sh "$PS5_VULKAN/tooling/prospero-clang18"
 
       - name: Build the PS5 engine title
+        env:
+          # CI must produce a Vulkan build: if neither the release nor an
+          # artifact yields RADV, fail here instead of shipping GLES.
+          REQUIRE_RADV: "1"
         run: |
           cd "$GITHUB_WORKSPACE"
           export PS5_VULKAN=/opt/ps5-vulkan

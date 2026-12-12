@@ -39,8 +39,9 @@ build trees go under `~/ps5/hydroid-build` (set `HYDROID_BUILD_ROOT` to change t
 It also downloads the release RADV driver (Vulkan) from the project's `radv-release`
 GitHub release, so games run on Vulkan. If that release is not reachable, the build
 still succeeds and the title runs on OpenGL ES; set `HYDROID_RADV=0` to skip the
-download (and remove `PS5_Vulkan/.deps/native/radv-release` to force GLES). No FFmpeg
-is built: the video player is stubbed, as in CI.
+download (and remove `PS5_Vulkan/.deps/native/radv-release` to force GLES).
+`REQUIRE_RADV=1` makes a missing driver fail the build instead (CI sets it). No
+FFmpeg is built: the video player is stubbed, as in CI.
 
 To build RADV yourself instead, run PS5_Vulkan's `tools/build-radv.sh release` after
 `tools/setup-native-dependencies.sh`; it needs Mesa's host tools (LLVM/Clang, libclc,
