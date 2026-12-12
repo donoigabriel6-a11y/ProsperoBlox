@@ -349,7 +349,16 @@ static void *mc_writer(void *arg) {
         pthread_mutex_lock(&mc_lock);
         if (m->used && m->gen == gen && m->pending) {
             if (ok) {
-                mc_free_locked(m); // on the disk now: read from there
+                // a file written in place (appStorage.json, cache/http/RBX*) stays in memory, now
+                // evictable: its disk copy is there, and a read does not go back to the slow disk
+                if (mc_scope(m->name) == 3) {
+                    m->pending = 0;
+                    m->keep = 0;
+                    m->gen++;
+                    m->last = ++mc_clock;
+                } else {
+                    mc_free_locked(m); // on the disk now: read from there
+                }
                 mc_written++;
             } else {
                 m->pending = 0; // (the disk refused it: it stays in memory for this session)
@@ -385,7 +394,8 @@ static void mc_writer_kick_locked(void) {
 int mc_stat(const char *path, int64_t *size) {
     pthread_mutex_lock(&mc_lock);
     memfile *m = mc_find_locked(path);
-    const int there = m && (m->keep || m->asset || mc_scope(path) == 1);
+    const int sc = mc_scope(path);
+    const int there = m && (m->keep || m->asset || sc == 1 || sc == 3);
     if (there && size) *size = (int64_t)m->len;
     pthread_mutex_unlock(&mc_lock);
     return there;
