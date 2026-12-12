@@ -67,8 +67,15 @@ cc "${cflags[@]}" -c "$repo/src/soloader.c" -o "$work/obj/soloader.o"
 vk_include=$vk/.deps/native/radv-release/include
 for f in android_shim wide32 ipa_install vfile imangi_xls texspy phone_gl https game_backup firebase_rc mediandk video_tex video_player gameactivity_host write_behind guest_heap big_files thread_place libc_extra gtasa_host cocos_host mortar_host blast_host ps5_keyboard epoll_kqueue hoyo_login web_check qr bionic_shim native_activity display opensl arm_imports linux_abi apk godot_host \
     arm_modules unity_host java_layer vulkan_bridge overlay_stats quick_menu ui_icons sensors dpad_grid keymap vk_ps5 overlay_art game_settings ui_gl ui_font ui_sound game_file net_shim libc_missing unity_patch apk_sign arm_trace; do
+    # FFmpeg is disabled in CI (SKIP_FFMPEG): mediandk.c and video_player.c
+    # need libavcodec/libavformat headers that are not available; stub them instead.
+    [[ -n ${SKIP_FFMPEG:-} && ($f == mediandk || $f == video_player) ]] && continue
     cc "${cflags[@]}" -I"$zlib" -I"$vk_include" -I"$gl_sdk/include" -I"$repo/third_party/stb" -c "$repo/src/$f.c" -o "$work/obj/$f.o"
 done
+
+if [[ -n ${SKIP_FFMPEG:-} ]]; then
+    cc "${cflags[@]}" -I"$zlib" -I"$vk_include" -I"$gl_sdk/include" -I"$repo/third_party/stb" -c "$repo/third_party/ffmpeg_stub.c" -o "$work/obj/ffmpeg_stub.o"
+fi
 gl_inputs=()
 gl_stubs=()
 if [[ $gles == stub ]]; then
