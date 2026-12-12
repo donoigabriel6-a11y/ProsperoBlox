@@ -68,7 +68,7 @@ jobs:
           git -C /opt/PS5_Mesa fetch --depth 1 origin "$PS5_MESA_COMMIT"
           git -C /opt/PS5_Mesa checkout --detach FETCH_HEAD
 
-      - name: Build RADV (release: no assertions or NIR validation)
+      - name: "Build RADV (release: no assertions or NIR validation)"
         run: |
           cd /opt/ps5-vulkan
           PS5_MESA_FORK=/opt/PS5_Mesa bash tools/build-radv.sh release
