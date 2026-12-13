@@ -195,7 +195,7 @@ SKIP_FFMPEG=1 \
 bash title/build-title.sh
 
 title=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["titleId"])' \
-    "$repo/title/sce_sys/param.json")
+    "$repo/title/engine-param.json")
 say "Engine built: $repo/dist/$title"
 
 # 9. The app: the engine plus this repository's root sce_sys/

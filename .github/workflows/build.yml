@@ -231,7 +231,7 @@ jobs:
       - name: Create the ProsperoBlox app
         run: |
           cd "$GITHUB_WORKSPACE"
-          # title/build-title.sh builds the engine with title/sce_sys/param.json's title id.
+          # title/build-title.sh builds the engine with title/engine-param.json's title id.
           # tools/make_release.sh packs it as this app: the root sce_sys/ (its own title id,
           # name and art) and single_game.txt (com.roblox.client), so the app starts Roblox,
           # not a launcher. The game itself (the user's own XAPK) is not included.
