@@ -1514,7 +1514,12 @@ static void idle_stop(void) {
 }
 
 // The frame rate the game actually gets, in the log every 10 s: the stats overlay is off in a
-// one-game app (droid_single_game), so this is how a slow game's numbers get out of it.
+// one-game app (droid_single_game), so this is how a slow game's numbers get out of it. The
+// present time is the host's blit + the screen's present: it waits for the GPU when the game's
+// own rendering has saturated it (the host's work is submitted after it), so it tells a GPU-bound
+// game from one the ARM side is holding back (there 'game work allows' is the low number).
+static double fps_present_sum; // (the last 10 s of present times, for that log line)
+static unsigned fps_presents;
 static void fps_stats_note(double now) {
     static double start, prev, worst;
     static unsigned frames;
@@ -1527,11 +1532,15 @@ static void fps_stats_note(double now) {
     frames++;
     const double secs = now - start;
     if (secs >= 10.0) {
-        droid_log("vulkan: %u frames in %.1f s (%.1f fps, worst frame %.1f ms, game work allows %.0f fps)",
-                  frames, secs, frames / secs, worst * 1000.0, game_can_fps);
+        droid_log("vulkan: %u frames in %.1f s (%.1f fps, worst frame %.1f ms, game work allows %.0f fps, "
+                  "present %.1f ms)",
+                  frames, secs, frames / secs, worst * 1000.0, game_can_fps,
+                  fps_presents ? fps_present_sum / fps_presents : 0.0);
         start = now;
         frames = 0;
         worst = 0;
+        fps_present_sum = 0;
+        fps_presents = 0;
     }
 }
 
@@ -1553,6 +1562,7 @@ static VkResult VKAPI_CALL b_vkQueuePresentKHR(VkQueue q, const VkPresentInfoKHR
     pace_frame();
     VkResult r;
     scaled_chain *c = info->swapchainCount == 1 ? chain_of(info->pSwapchains[0]) : NULL;
+    const double present_at = pace_now();
     if (c) { // the game's frame onto the screen, then the screen's image presented
         const int shared = idle_on; // (the idle presenter shares the queue: its lock)
         if (shared) pthread_mutex_lock(&q_lock);
@@ -1574,6 +1584,11 @@ static VkResult VKAPI_CALL b_vkQueuePresentKHR(VkQueue q, const VkPresentInfoKHR
         vk_platform_presented();
     }
     if (r == VK_SUCCESS) fps_stats_note(pace_now());
+    const double present_ms = (pace_now() - present_at) * 1000.0;
+    if (r == VK_SUCCESS) {
+        fps_present_sum += present_ms;
+        fps_presents++;
+    }
     if (r == VK_SUCCESS) presented_total++;
     if (c && !idle_on) idle_start(c); // (also for a new swapchain)
     pace_returned();
