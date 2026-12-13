@@ -1,10 +1,12 @@
 #!/bin/bash
 # tools/make_release.sh [out folder]: the app folder <titleId>/ and its zip, from a build
-# (title/build-title.sh makes dist/PPSA00000) and this repository's sce_sys/ and single_game.txt.
+# (title/build-title.sh makes dist/<titleId>, from title/sce_sys/param.json) and this
+# repository's sce_sys/ and single_game.txt.
 # DIST=<a build's folder> to take another one.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-dist=${DIST:-$here/dist/PPSA00000}
+build_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["titleId"])' "$here/title/sce_sys/param.json")
+dist=${DIST:-$here/dist/$build_id}
 out=${1:-$here/release}
 id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["titleId"])' "$here/sce_sys/param.json")
 ver=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["contentVersion"])' "$here/sce_sys/param.json")

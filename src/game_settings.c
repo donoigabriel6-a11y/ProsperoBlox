@@ -155,11 +155,11 @@ int game_settings_save(void) {
 
 // ---- the app's settings (all games) ----------------------------------------------------
 
-app_settings_t app_settings = { 1, 1, 1, 0, 1, 0, 0 };
+app_settings_t app_settings = { 1, 1, 1, 0, 1, 0 };
 #define APP_SETTINGS APP0 "/data/app_settings.txt"
 
 void app_settings_load(void) {
-    app_settings = (app_settings_t){ 1, 1, 1, 0, 1, 0, 0 };
+    app_settings = (app_settings_t){ 1, 1, 1, 0, 1, 0 };
     FILE *f = fopen(APP_SETTINGS, "r");
     if (f) {
         char line[128];
@@ -175,9 +175,9 @@ void app_settings_load(void) {
         }
         fclose(f);
     }
-    extern int droid_single_game; // app_main.c: a one-game app shows no stats overlay
-    if (droid_single_game) app_settings.stats = 0;
-    droid_log("app: FPS cap %d", app_fps_cap_hz());
+    // A one-game app has no Quick menu, but its stats overlay stays on: this app's frame rate is
+    // part of what it is (top right, the FPS counter). app_settings.txt can still set stats=0.
+    droid_log("app: FPS cap %d, stats overlay %d", app_fps_cap_hz(), app_settings.stats);
 }
 
 int app_settings_save(void) {

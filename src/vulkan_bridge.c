@@ -485,8 +485,8 @@ static void draw_overlay(scaled_chain *c, uint32_t i, VkCommandBuffer cb) {
         if (sh > OVL_H) sh = OVL_H;
         uint8_t *buf = c->ovl_map[i];
         const int at = (int)(24 * sc);
-        // the stats: top left
-        const int ox = at;
+        // the stats: top right (a game's own HUD usually keeps the top left, and Roblox's does)
+        const int ox = (int)c->screen_size.width - at - sw;
         const int oy = at;
         // into this image's buffer only when the picture changed (each frame cost a 4K panel's pixels)
         static unsigned buf_ver[16];

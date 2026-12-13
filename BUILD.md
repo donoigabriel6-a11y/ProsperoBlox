@@ -2,8 +2,8 @@
 
 Hydroid builds on Linux (Ubuntu 24.04, or WSL2 on Windows). The result is one PS5 app,
 `dist/PPSA00000`: the engine. Each game app is a copy of it with the game's name, icon and
-settings (see [PORTING.md](PORTING.md)). This repository's own app is Roblox: the engine packed
-as `PPSA26384` by `tools/make_release.sh` (see [README.md](README.md)).
+settings (see [PORTING.md](PORTING.md)). This repository's own app is ProsperoBlox: the engine
+packed as `PPSA90001` by `tools/make_release.sh` (see [README.md](README.md)).
 
 ## 1. What you need
 
@@ -44,8 +44,8 @@ download (and remove `PS5_Vulkan/.deps/native/radv-release` to force GLES).
 `REQUIRE_RADV=1` makes a missing driver fail the build instead (CI sets it). No
 FFmpeg is built: the video player is stubbed, as in CI.
 
-The script finishes by packing the Roblox app with `tools/make_release.sh`:
-`dist/PPSA26384` (and `dist/PPSA26384.zip`). Put the Roblox XAPK/APK in `/data/hydroid/games/`
+The script finishes by packing the app with `tools/make_release.sh`:
+`dist/PPSA90001` (and `dist/PPSA90001.zip`). Put the Roblox XAPK/APK in `/data/hydroid/games/`
 on the console, then copy the folder to `/data/homebrew/`.
 
 To build RADV yourself instead, run PS5_Vulkan's `tools/build-radv.sh release` after
@@ -69,13 +69,13 @@ is then in `dist/PPSA00000`, ending with a line like:
 ```
 
 The build stops if the engine would call a function the PS5 doesn't have
-(`title/console-missing.txt`). Pack the Roblox app with:
+(`title/console-missing.txt`). Pack the app with:
 
 ```bash
 bash tools/make_release.sh dist
 ```
 
-That makes `dist/PPSA26384` and `dist/PPSA26384.zip`.
+That makes `dist/PPSA90001` and `dist/PPSA90001.zip`.
 
 ## 3. Make a game's app
 
@@ -91,11 +91,11 @@ This makes `dist/PPSA26379`: the engine with that game's title id, name, icon an
 2. Put your copy of the game (`.apk`, `.xapk`, `.apks` or `.apkm`) in its `game` folder.
 3. Start it from the home screen.
 
-For the Roblox app (`PPSA26384`), put the file in `/data/hydroid/games/` instead: an update
+For ProsperoBlox (`PPSA90001`), put the file in `/data/hydroid/games/` instead: an update
 replaces the app's own folder, and the file there would be lost.
 
 After a new build, `PS5=<console IP> bash tools/upload.sh PPSA26379` sends only what changed.
-For Roblox: `PS5=<console IP> bash tools/upload.sh PPSA26384`.
+For ProsperoBlox: `PS5=<console IP> bash tools/upload.sh PPSA90001`.
 
 ## 5. Read the log
 

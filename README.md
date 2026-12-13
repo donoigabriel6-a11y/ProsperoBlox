@@ -1,19 +1,20 @@
-# Roblox on PS5
+# ProsperoBlox
 
-This repository builds the **Roblox** PS5 title `PPSA26384`: Hydroid (the Android game engine
-for the PS5) configured with Roblox's title id, icon and `single_game.txt`
-(`com.roblox.client`), so the app starts Roblox directly instead of a launcher.
+This repository builds **ProsperoBlox**, the Roblox PS5 title `PPSA90001`: Hydroid (the Android
+game engine for the PS5) configured with its own title id, name and icon and `single_game.txt`
+(`com.roblox.client`), so the app starts Roblox directly instead of a launcher. The title id is
+its own, not Roblox's `PPSA26384`, so it can sit beside Roblox's own entry in a store.
 
 **It does not include Roblox.** You supply your own arm64 Roblox XAPK/APK.
 
 ## Install
 
-1. Download the `ps5-roblox-app` artifact from **Actions → Build PS5 Roblox App** (or build it
-   locally with `bash tools/build-local.sh` and use `dist/PPSA26384`).
-2. Copy `PPSA26384` to `/data/homebrew/PPSA26384` on the console (FTP).
+1. Download the `prosperoblox-ps5` artifact from **Actions → Build ProsperoBlox** (or build it
+   locally with `bash tools/build-local.sh` and use `dist/PPSA90001`).
+2. Copy `PPSA90001` to `/data/homebrew/PPSA90001` on the console (FTP).
 3. Put your Roblox XAPK/APK in `/data/hydroid/games/` (create it if needed). The file name does
    not matter; with several versions there, the newest is used.
-4. Start **Roblox** from the home screen.
+4. Start **ProsperoBlox** from the home screen.
 
 Keep the game file in `/data/hydroid/games/`, not in the app's own folder: updating the app
 replaces its folder. Roblox's data (login, settings, cache) lives in `/data/android-fast/games/`
@@ -42,7 +43,8 @@ menus all work beside the DualSense.
   input, so Home responds to it as it does on the app's first start.
 
 The title also plays the supplied theme while the Roblox splash is up; it fades out when the
-game's first frame is drawn.
+game's first frame is drawn. A frame rate counter is drawn at the top right all the time
+(`stats=0` in the app's `app_settings.txt` turns it off).
 
 ## Porting a game
 

@@ -133,7 +133,7 @@ static void OVL_NAME(draw_cursor)(void) {
     OVL_NAME(draw_tex)(OVL_NAME(cur_tex), cx - CUR_O, cy - CUR_O, CUR_W, CUR_H);
 }
 
-// The stats panel (overlay_stats.c), into its texture when it changed, top left
+// The stats panel (overlay_stats.c), into its texture when it changed, top right
 static GLuint OVL_NAME(st_tex);
 static unsigned OVL_NAME(st_ver);
 static int OVL_NAME(st_w), OVL_NAME(st_h);
@@ -173,7 +173,7 @@ static void OVL_NAME(draw_stats)(void) {
         glBindTexture(GL_TEXTURE_2D, (GLuint)tex2d);
         glActiveTexture((GLenum)active);
     }
-    OVL_NAME(draw_tex)(OVL_NAME(st_tex), 24, 24, (float)w / OVL_S, (float)h / OVL_S);
+    OVL_NAME(draw_tex)(OVL_NAME(st_tex), 1920 - 24 - (float)w / OVL_S, 24, (float)w / OVL_S, (float)h / OVL_S);
 }
 
 // A new GL context (a game that makes one after its loading: Geometry Dash, Unity): our textures,

@@ -7,10 +7,10 @@
     "attribute": 0,
     "attribute2": 0,
     "attribute3": 524352,
-    "conceptId": "26384",
+    "conceptId": "90001",
     "contentBadgeType": 1,
-    "contentId": "UP9000-PPSA26384_00-ROBLOX000000000",
-    "contentVersion": "01.001.001",
+    "contentId": "UP9000-PPSA90001_00-PROSPEROBLOX01",
+    "contentVersion": "01.000.000",
     "downloadDataSize": 0,
     "gameIntent": {
         "permittedIntents": [
@@ -22,21 +22,17 @@
     "localizedParameters": {
         "defaultLanguage": "en-US",
         "en-US": {
-            "titleName": "Roblox"
+            "titleName": "ProsperoBlox"
         }
     },
     "masterVersion": "01.00",
     "pubtools": {
-        "creationDate": "2026-10-22 00:00:00",
+        "creationDate": "2026-12-13 00:00:00",
         "loudnessSnd0": "-28.00",
         "toolVersion": "2.00"
     },
     "requiredSystemSoftwareVersion": "0x0000000000000000",
     "sdkVersion": "0x0000000000000000",
-    "titleId": "PPSA26384",
-    "versionFileUri": "",
-    "npCommunicationId": "NPCOMM-ID_NPXS26384_00",
-    "npServiceLabel": "NPXS26384",
-    "npCommunicationServiceLabel": "NPXS26384",
-    "trophyParamPath": "sce_sys/trophy/trophy00.trp"
+    "titleId": "PPSA90001",
+    "versionFileUri": ""
 }
