@@ -3583,10 +3583,11 @@ extern "C" void arm_warm_start(void) {
     // pre-translating the whole list at startup blocked the game (202,000 blocks = 28 s before it could
     // connect, Fortnite "Connecting" forever): only the first WARM_CAP per library (the hottest, kept in
     // run order), which is where the load-time stalls were. Roblox's list is mostly its own library's
-    // in-game code by now, which is what its frames wait on: it gets a deeper slice.
+    // in-game code by now, and its frames wait on translating that: it gets a much deeper slice (60,000
+    // blocks is ~4 s on two warm threads, during the load, off the game's own threads).
     const bool roblox = droid_game_in("com.roblox.") != 0;
     {
-        const size_t WARM_CAP = roblox ? 20000 : 6000;
+        const size_t WARM_CAP = roblox ? 60000 : 6000;
         for (auto &kv : *by_lib)
             if (kv.second.size() > WARM_CAP) kv.second.resize(WARM_CAP);
     }
