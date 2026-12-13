@@ -108,7 +108,7 @@ cp "$vk/build/runtime-shim/ps5-native-tool" "$vk/build/host/ps5-native-tool"
 #    radv-release GitHub release; fetching it makes this build match CI and
 #    turns Vulkan on. Without it the title still builds and runs on GLES.
 radv_dir=$vk/.deps/native/radv-release
-radv_url=${HYDROID_RADV_URL:-https://github.com/donoigabriel6-a11y/roblox-ps5/releases/download/radv-release}
+radv_url=${HYDROID_RADV_URL:-https://github.com/donoigabriel6-a11y/ProsperoBlox/releases/download/radv-release}
 if [[ ${HYDROID_RADV:-1} != 0 && ! -f $radv_dir/lib/libvulkan_radeon.ps5.a ]]; then
     say "Fetching the RADV release driver (Vulkan)"
     radv_tmp=$(mktemp -d)
