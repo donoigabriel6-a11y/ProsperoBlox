@@ -275,7 +275,7 @@ static void rbx_home_returned(void); // (below: restart the returned app's frame
 // keyboard's arrows / Enter / Escape also move the pad's selection (see rbx_kb_pad); in a game
 // WASD / the arrows / Space drive the pad's stick and buttons (see rbx_kb_game).
 static volatile int rbx_stage;
-static int rbx_home_phase; // 1: the 8 s post-game check is armed, 2: paused, the resume is due
+static int rbx_home_phase; // 1: the post-game checks are armed, 2: paused, the resume is due
 void rbx_stage_changed(int stage) {
     if (stage == rbx_stage) return;
     const int was = rbx_stage;
@@ -959,40 +959,67 @@ static void rbx_gp_switch(int to_gamepad) {
 // after the reset, and once more soon after in case the app was still building its input.
 // The returned app can also stay in its start-up throttle - about 1 frame a second, where every
 // input looks frozen because the app draws once a second - which a real phone clears with a trip
-// to the background. If the Home is still not drawing 8 s after the game, do that once.
+// to the background. 4 s after the game, if the Home is still under 5 fps, the host sends the
+// window events Android sends on a return to the foreground; if it is still stopped 4 s later,
+// it does the background trip, and once more at about 12 s before it logs the thread report.
 unsigned long droid_frames_shown(void); // vulkan_bridge.c: the game's frames presented so far
 int droid_frames_known(void);           // vulkan_bridge.c: the game draws through Vulkan
 void arm_threads_report(void);          // arm_cpu.cpp: one line per thread, for a stalled app
-static int64_t rbx_home_check_at, rbx_home_resume_at;
+static int64_t rbx_home_check_at, rbx_home_resume_at, rbx_home_last_at, rbx_home_at;
 static unsigned long rbx_home_frames0;
+static int rbx_home_tries;
 static void rbx_home_returned(void) {
     rbx_home_phase = 1;
-    rbx_home_check_at = now_ms_i() + 8000;
+    rbx_home_tries = 0;
+    rbx_home_at = rbx_home_last_at = now_ms_i();
+    rbx_home_check_at = rbx_home_at + 4000;
     rbx_home_frames0 = droid_frames_shown();
+}
+// The calls a real return to the foreground makes (RbxResend's, all known safe): the surface's
+// size again, focus, resume, and the redraw it then needs.
+static void rbx_home_window_events(void) {
+    if (ga_surface_changed_fn)
+        ga_surface_changed_fn(env, ga_activity, ga_handle, ga_surface, ga_surface_format, ga_surface_w, ga_surface_h);
+    if (ga_focus_fn) ga_focus_fn(env, ga_activity, ga_handle, 1);
+    if (ga_resume_fn) ga_resume_fn(env, ga_activity, ga_handle);
+    if (ga_redraw_fn) ga_redraw_fn(env, ga_activity, ga_handle, ga_surface);
 }
 static void rbx_home_tick(int64_t now) {
     if (rbx_home_phase == 1 && now >= rbx_home_check_at) {
         const unsigned long frames = droid_frames_shown() - rbx_home_frames0;
-        const double fps = (double)frames / 8.0;
+        const double secs = (now - rbx_home_last_at) / 1000.0;
+        const double fps = secs > 0 ? frames / secs : 0;
+        rbx_home_frames0 = droid_frames_shown();
+        rbx_home_last_at = now;
         rbx_home_phase = 0;
-        droid_log("roblox: Home: %.1f fps 8 s after the game", fps);
-        if (!droid_frames_known() || !frames || fps >= 5.0) return; // (drawing: this machine's own pace)
-        arm_threads_report();              // (once: what every thread was doing if this does not help)
+        droid_log("roblox: Home: %.1f fps %d s after the game", fps, (int)((now - rbx_home_at) / 1000));
+        if (!droid_frames_known() || fps >= 5.0) return; // (drawing: this machine's own pace)
+        rbx_home_tries++;
+        if (rbx_home_tries == 1) { // (the returned app's own throttle: the return's window events)
+            rbx_home_window_events();
+            droid_log("roblox: Home: its window events sent again");
+            rbx_home_phase = 1;
+            rbx_home_check_at = now + 4000;
+            return;
+        }
+        // Still stopped: the trip to the background a phone makes, which clears the app's limiter.
         if (ga_focus_fn) ga_focus_fn(env, ga_activity, ga_handle, 0);
         if (ga_pause_fn) ga_pause_fn(env, ga_activity, ga_handle);
         rbx_home_phase = 2;
-        rbx_home_resume_at = now + 300;
+        rbx_home_resume_at = now + 500;
         droid_log("roblox: Home: paused, to restart the app's frame limiter");
     } else if (rbx_home_phase == 2 && now >= rbx_home_resume_at) {
-        rbx_home_phase = 0;
-        // (the same calls the RbxResend tool makes, all known safe: the surface's size is
-        // unchanged, so this is a re-layout, not a new window)
-        if (ga_surface_changed_fn)
-            ga_surface_changed_fn(env, ga_activity, ga_handle, ga_surface, ga_surface_format, ga_surface_w, ga_surface_h);
-        if (ga_focus_fn) ga_focus_fn(env, ga_activity, ga_handle, 1);
-        if (ga_resume_fn) ga_resume_fn(env, ga_activity, ga_handle);
-        if (ga_redraw_fn) ga_redraw_fn(env, ga_activity, ga_handle, ga_surface);
+        rbx_home_window_events();
         droid_log("roblox: Home: resumed, its window events sent again");
+        if (rbx_home_tries >= 3) {
+            rbx_home_phase = 0;
+            arm_threads_report(); // (once, after both restarts: what every thread was doing)
+            return;
+        }
+        rbx_home_phase = 1;
+        rbx_home_frames0 = droid_frames_shown();
+        rbx_home_last_at = now;
+        rbx_home_check_at = now + 4000;
     }
 }
 static int64_t rbx_gp_reconnect_at;

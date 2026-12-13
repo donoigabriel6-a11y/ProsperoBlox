@@ -3642,15 +3642,10 @@ extern "C" void droid_translate_phases(std::uint64_t decode, std::uint64_t passe
     phase_cycles[2].fetch_add(emit, std::memory_order_relaxed);
 }
 extern "C" void arm_translate_report(void) {
-    {
-        static int calls;
-        if (++calls % 6 == 0) warm_save(); // (Warm: every 30 s)
-        if (calls % 2 == 0) {
-            static int d;
-            if (d++ == 3) droid_log("warm: report reached (calls=%d, ws_new=%zu)", calls, (size_t)0);
-            warm_start_save(); // (WarmStart: every 10 s, the new ones appended)
-        }
-    }
+    // No file writes here: this runs on the thread presenting the game's frames (vulkan_bridge.c
+    // pace_histogram calls it every 5 s), and appending the new blocks (tens of thousands after a
+    // load, a megabyte or more) stalled that frame. warm_save_thread writes them every 10 s
+    // instead, off the game's threads; arm_warm_flush keeps the last ones on exit.
     static std::uint64_t last[MAX_THREAD_INFO], last_ns[MAX_THREAD_INFO];
     struct { int i; std::uint64_t n, ns; } top[5] = {};
     std::uint64_t all = 0, all_ns = 0;
