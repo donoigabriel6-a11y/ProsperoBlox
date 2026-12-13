@@ -25,14 +25,17 @@ with the folder to put it in instead of starting into nothing.
 ## Keyboard and mouse
 
 The console's own keyboard and mouse work in Roblox: plug them in (or pair a Bluetooth keyboard
-or mouse) before starting the app. Roblox receives their keys and mouse buttons directly — they
-are never translated into pad presses — so chat typing, keyboard shortcuts, a game's own key
-bindings, mouse aim and clicking the Roblox menus all work beside the DualSense.
+or mouse) before starting the app. Roblox receives their keys and mouse buttons directly, so
+chat typing, keyboard shortcuts, a game's own key bindings, mouse aim and clicking the Roblox
+menus all work beside the DualSense.
 
 - **Keyboard:** letters, digits, Enter, Esc, Space, Tab, Backspace, the modifiers, the arrow
   keys, F1-F24, the keypad, Home / End / Page Up / Page Down / Insert / Delete. Held keys repeat
-  as they do on Android (500 ms, then every 40 ms). In a text box every key edits the text,
-  whether or not a game has the keyboard bound.
+  as they do on Android (500 ms, then every 40 ms). Roblox's own Android client has no key
+  bindings for walking or for moving Home's selection, so on top of the key events W A S D / the
+  arrow keys also tilt the pad's left stick, Space is Cross (jump) and Esc is Start (the Roblox
+  menu) in a game, and the arrows / Enter / Esc move Home's selection. In a text box every key
+  edits the text, whether or not a game has the keyboard bound.
 - **Mouse:** movement, left / right / middle buttons, and the wheel.
 - **Pad:** everything the app has always done (the pad can still act as the cursor with the
   touchpad click). After leaving a game the pad is connected again once Roblox has rebuilt its

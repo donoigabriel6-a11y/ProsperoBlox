@@ -264,22 +264,29 @@ static void rbx_gp_axis(int idx, int axis, float x, float y, float z);
 static void rbx_gp_motion(const droid_input_event *e);
 static void rbx_gp_switch(int to_gamepad);
 static void rbx_cursor_release(void);
+static void rbx_kb_pad(unsigned usage, int down);
+static void rbx_kb_pad_release(void);
+static void rbx_kb_game(unsigned usage, int down);
+static void rbx_kb_game_release(void);
 static void rbx_gp_home_returned(void); // (below: connect the pad again once the Lua app's input is made)
 static void rbx_gp_game_started(void);
 static void rbx_gp_reconnect(int force);
 static void rbx_home_returned(void); // (below: restart the returned app's frame limiter if it stalls)
-// The engine's stage (its own log lines): 1 = the Lua app (Home), 2 = a game. The keyboard is
-// only ever the engine's keyboard (GameActivity's key events, as the mouse is its mouse): it is
-// never translated into pad presses, so a game that reads the keyboard reads it natively.
+// The engine's stage (its own log lines): 1 = the Lua app (Home), 2 = a game. Every key is also
+// the engine's keyboard (GameActivity's key events); Roblox's Android client has no key bindings
+// for moving or for Home's selection, so on top of that the keys drive the pad there
+// (rbx_kb_pad / rbx_kb_game), which is the app's only other control.
 static volatile int rbx_stage;
 static int rbx_home_phase; // 1: the post-game checks are armed, 2: paused, the resume is due
 void rbx_stage_changed(int stage) {
     if (stage == rbx_stage) return;
     const int was = rbx_stage;
     rbx_stage = stage;
+    if (stage == 2) rbx_kb_pad_release();  // a game: its own keys, not the Home's pad presses
     if (stage == 2) rbx_home_phase = 0;    // (a game started: the returned Home's check is off)
     if (stage == 2) rbx_gp_game_started();
     rbx_cursor_release();                  // (a finger held on the old screen lets go)
+    if (was == 2) rbx_kb_game_release();   // Home: the keys of the game let the stick go first
     if (stage == 1 && was == 2) {          // left a game: its input was reset
         // (the engine's new InputManager has no pad: rbx_gp_home_returned marks ours gone and
         // the main loop connects it again after the reset - not inside it, which was followed
@@ -292,6 +299,7 @@ void rbx_stage_changed(int stage) {
 // A text box has the engine's keyboard open: every key is the text box's (never a pad press).
 static volatile int rbx_text_focus;
 static volatile int rbx_text_edit; // the host's physical-keyboard editor below owns the box
+static volatile int rbx_text_keys_go; // a box just opened: the main loop lets the pad's keys go
 static int rbx_text_key(int keycode, int repeat); // (below: the physical keyboard in a text box)
 static uint8_t rbx_key_text[256]; // this key's down went to the text box, not the engine
 static void *ga_activity;
@@ -645,19 +653,44 @@ static void rbx_phys_key(unsigned usage, int down) {
             rbx_key_state[usage].next_ms = now_ms_i() + 500;
             return;
         }
-        rbx_key_pass(1, keycode, 0);
+        // In a game, a key that plays it (movement, jump) takes the pad out of cursor mode: no
+        // pad is connected while it is the cursor, and the movement is the pad's stick (below).
+        if (rbx_stage == 2 && !rbx_gp_mode && !rbx_text_focus &&
+            (usage == 0x1a || usage == 0x16 || usage == 0x04 || usage == 0x07 || usage == 0x52 ||
+             usage == 0x51 || usage == 0x50 || usage == 0x4f || usage == 0x2c))
+            rbx_gp_switch(1);
+        // In a game Escape is Start (Roblox's own menu): a key Escape would toggle that menu a
+        // second time from the app's own key handler, so the engine does not get this one.
+        if (rbx_gp_mode && rbx_stage == 2 && usage == 0x29) {
+            rbx_key_text[usage] = 1;
+            rbx_kb_game(usage, 1);
+            rbx_key_state[usage].down = 1;
+            rbx_key_state[usage].next_ms = 0;
+            return;
+        }
+        rbx_key_pass(1, keycode, 0); // the engine's own keyboard, always (text, chat, shortcuts)
         rbx_key_state[usage].down = 1;
         // Android's framework repeats a held key (500 ms, then every 40): Roblox's onKeyDown
         // sees the same, and text fields backspace / navigate while the key is held.
         rbx_key_state[usage].next_ms = usage >= 0xe0 && usage <= 0xe7 ? 0 : now_ms_i() + 500;
+        // Roblox's Android client has no key bindings for moving (its pad's stick is the only
+        // way) and none for its Home's selection either, so those keys also drive the pad.
+        if (rbx_gp_mode && !rbx_text_focus && !rbx_text_edit) {
+            if (rbx_stage == 2) rbx_kb_game(usage, 1);
+            else if (rbx_stage == 1) rbx_kb_pad(usage, 1);
+        }
     } else if (rbx_key_state[usage].down) {
         rbx_key_state[usage].down = 0;
         rbx_key_state[usage].next_ms = 0;
-        if (rbx_key_text[usage]) { // the text box had this key: it never saw the engine
-            rbx_key_text[usage] = 0;
-            return;
+        const int to_box = rbx_key_text[usage]; // this key's down never reached the engine
+        rbx_key_text[usage] = 0;
+        if (!to_box) {
+            rbx_key_pass(0, keycode, 0);
+            if (rbx_gp_mode && !rbx_text_focus && !rbx_text_edit) {
+                if (rbx_stage == 2) rbx_kb_game(usage, 0);
+                else if (rbx_stage == 1) rbx_kb_pad(usage, 0);
+            }
         }
-        rbx_key_pass(0, keycode, 0);
     }
 }
 static void rbx_key_tick(void) {
@@ -786,13 +819,94 @@ static void rbx_gp_axis(int idx, int axis, float x, float y, float z) {
     static int told;
     if (told++ < 12) droid_log("roblox: gamepad axis %d (%.2f, %.2f, %.2f)", axis, x, y, z);
 }
-// The keyboard is the engine's keyboard, never the pad: the WASD / arrow / Enter / Escape
-// translation that used to drive the pad's stick and buttons is gone. Keys go through
-// GameActivity's onKeyDownNative / onKeyUpNative (rbx_key_pass), so Roblox sees a real keyboard
-// - its text boxes, shortcuts and the game's own key bindings - the way the mouse is its mouse.
+// ---- the keyboard's movement, as the pad -------------------------------------------------------
+// Roblox's Android client plays as a phone does: with a pad connected, movement comes from that
+// pad's stick, and a KeyEvent alone does not move the character (nor move Home's selection).
+// Every key still goes to the engine as a real key event (rbx_phys_key); these functions only
+// add the pad events the app answers to, so the console's keyboard plays a game and moves Home.
+// A text box's keys never come here (rbx_text_focus / rbx_text_edit).
+
+// Home: its D-pad is the hat axes 15 / 16, Cross picks, Circle goes back.
+static int rbx_kb_held[256], rbx_kb_hat_x, rbx_kb_hat_y;
+static void rbx_kb_pad_send_hat(void) {
+    if (!rbx_gp_up) return;
+    rbx_gp_axis(6, 15, 0, 0, (float)rbx_kb_hat_x);
+    rbx_gp_axis(7, 16, 0, 0, (float)rbx_kb_hat_y);
+}
+static void rbx_kb_pad(unsigned usage, int down) {
+    if (usage < 256) {
+        if (rbx_kb_held[usage] == down) return;
+        rbx_kb_held[usage] = down;
+    }
+    switch (usage) {
+    case 0x4f: rbx_kb_hat_x = down ? 1 : (rbx_kb_hat_x > 0 ? 0 : rbx_kb_hat_x); rbx_kb_pad_send_hat(); break;  // Right
+    case 0x50: rbx_kb_hat_x = down ? -1 : (rbx_kb_hat_x < 0 ? 0 : rbx_kb_hat_x); rbx_kb_pad_send_hat(); break; // Left
+    case 0x51: rbx_kb_hat_y = down ? -1 : (rbx_kb_hat_y < 0 ? 0 : rbx_kb_hat_y); rbx_kb_pad_send_hat(); break; // Down
+    case 0x52: rbx_kb_hat_y = down ? 1 : (rbx_kb_hat_y > 0 ? 0 : rbx_kb_hat_y); rbx_kb_pad_send_hat(); break;  // Up
+    case 0x28: case 0x58: rbx_gp_button(96, down); break; // Enter / keypad Enter: Cross
+    case 0x29: rbx_gp_button(97, down); break;            // Escape: Circle (Back)
+    default: break;
+    }
+}
+static void rbx_kb_pad_release(void) {
+    if (!rbx_gp_up) {
+        memset(rbx_kb_held, 0, sizeof(rbx_kb_held));
+        rbx_kb_hat_x = rbx_kb_hat_y = 0;
+        return;
+    }
+    for (unsigned u = 0; u < 256; u++)
+        if (rbx_kb_held[u]) rbx_kb_pad(u, 0);
+    rbx_kb_hat_x = rbx_kb_hat_y = 0;
+    rbx_kb_pad_send_hat();
+}
+// In a game: W A S D / the arrows tilt the left stick, Space is Cross (jump), Escape is Start.
+static int rbx_kb_move_x, rbx_kb_move_y;
+static uint8_t rbx_kb_game_held[256];
+static void rbx_kb_stick_send(void) {
+    if (!rbx_gp_up) return;
+    if (!rbx_kb_move_x && !rbx_kb_move_y) { // the keys let go: the pad's own stick, as it was
+        rbx_gp_motion(&rbx_last_motion);
+        return;
+    }
+    // the native's axis event (x, y, z), y up: the same pair rbx_gp_motion sends for the stick
+    rbx_gp_axis(0, 0, (float)rbx_kb_move_x, (float)rbx_kb_move_y, 0);
+    rbx_gp_axis(1, 1, (float)rbx_kb_move_x, (float)rbx_kb_move_y, 0);
+}
+static void rbx_kb_game(unsigned usage, int down) {
+    if (usage < 256) {
+        if (rbx_kb_game_held[usage] == down) return;
+        rbx_kb_game_held[usage] = (uint8_t)down;
+    }
+    switch (usage) {
+    case 0x1a: case 0x52: case 0x16: case 0x51: // W / Up, S / Down
+    case 0x04: case 0x50: case 0x07: case 0x4f: // A / Left, D / Right
+        // (from what is held: letting go of one of two keys that push the same way keeps the other)
+        rbx_kb_move_x = (rbx_kb_game_held[0x07] || rbx_kb_game_held[0x4f]) -
+                        (rbx_kb_game_held[0x04] || rbx_kb_game_held[0x50]);
+        rbx_kb_move_y = (rbx_kb_game_held[0x1a] || rbx_kb_game_held[0x52]) -
+                        (rbx_kb_game_held[0x16] || rbx_kb_game_held[0x51]);
+        rbx_kb_stick_send();
+        return;
+    case 0x2c: rbx_gp_button(96, down); return;  // Space: Cross (jump)
+    case 0x29: rbx_gp_button(108, down); return; // Escape: Start (the Roblox menu)
+    default: return;
+    }
+}
+static void rbx_kb_game_release(void) {
+    if (rbx_kb_game_held[0x2c]) rbx_gp_button(96, 0);  // Space's Cross
+    if (rbx_kb_game_held[0x29]) rbx_gp_button(108, 0); // Escape's Start
+    memset(rbx_kb_game_held, 0, sizeof(rbx_kb_game_held));
+    rbx_kb_move_x = rbx_kb_move_y = 0;
+    if (rbx_gp_up) rbx_gp_motion(&rbx_last_motion); // the pad's own stick, as it was
+}
 // uk/f$e.onGenericMotion: the left stick as axes 0 and 1 (x, -y), the right one (Z, RZ) as 11 and 14, the triggers 17 / 18, the hat 15 / 16
 static void rbx_gp_motion(const droid_input_event *e) {
-    const float a0 = e->axes[0], a1 = e->axes[1], a2 = e->axes[11], a3 = e->axes[14];
+    // A keyboard's stick tilt (W A S D in a game) outranks the pad's own left stick while its
+    // keys are held, so a nudge of the pad does not cancel it.
+    const int kb_move = rbx_kb_move_x || rbx_kb_move_y;
+    const float a0 = kb_move ? (float)rbx_kb_move_x : e->axes[0];
+    const float a1 = kb_move ? -(float)rbx_kb_move_y : e->axes[1];
+    const float a2 = e->axes[11], a3 = e->axes[14];
     const float lt = e->axes[17] > e->axes[23] ? e->axes[17] : e->axes[23];
     const float rt = e->axes[18] > e->axes[22] ? e->axes[18] : e->axes[22];
     rbx_gp_axis(0, 0, a0, -a1, 0);
@@ -1516,6 +1630,8 @@ static void rbx_text_open(long long handle, const char *initial) {
     rbx_text_caret = rbx_text_len();
     rbx_text_dirty = rbx_text_enter = rbx_text_esc = 0;
     rbx_text_edit = 1;
+    // a movement key held as the box opened is the text's now: the main loop lets the stick go
+    __atomic_store_n(&rbx_text_keys_go, 1, __ATOMIC_RELEASE);
     droid_log("keyboard: the physical keyboard edits the text box (%d character(s))", rbx_text_caret);
 }
 static void rbx_text_close(void) {
@@ -1578,6 +1694,10 @@ static void rbx_text_poll(void) {
 }
 // on the host's main loop thread: the answer to Roblox, as its Java keyboard does (RbxKeyboard.k + a + b)
 static void rbx_kb_poll(void) {
+    if (__atomic_exchange_n(&rbx_text_keys_go, 0, __ATOMIC_ACQ_REL)) { // a text box opened: keys to it
+        rbx_kb_game_release();
+        rbx_kb_pad_release();
+    }
     rbx_text_poll();
     if (!rbx_kb_ready) return;
     rbx_kb_ready = 0;

@@ -3467,6 +3467,31 @@ static void warm_start_note(std::uint64_t pc, std::uint64_t fpcr) {
     std::lock_guard<std::mutex> g(ws_m);
     if (ws_seen.insert(line).second) ws_new.emplace_back(line);
 }
+// The list keeps only its newest part when it gets too big: the lines are appended in run order,
+// so the tail is the code the game ran last (which is what the next launch pre-translates).
+static void warm_start_compact(const char *p, long fsz) {
+    const long KEEP = 16L << 20;
+    std::FILE *in = std::fopen(p, "r");
+    if (!in) return;
+    if (fsz > KEEP) {
+        std::fseek(in, fsz - KEEP, SEEK_SET);
+        for (int ch = 0; ch != '\n' && ch != EOF;) ch = std::fgetc(in); // (the cut first line)
+    }
+    char tmp[520];
+    std::snprintf(tmp, sizeof(tmp), "%s.new", p);
+    std::FILE *out = std::fopen(tmp, "w");
+    if (!out) {
+        std::fclose(in);
+        return;
+    }
+    char buf[65536];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), in)) > 0)
+        if (std::fwrite(buf, 1, n, out) != n) break;
+    std::fclose(out);
+    std::fclose(in);
+    if (std::rename(tmp, p) == 0) droid_log("warm: kept the newest 16 MB of the list (was %ld KB)", fsz >> 10);
+}
 static void warm_start_save() {
     std::vector<std::string> out;
     size_t pending;
@@ -3480,11 +3505,11 @@ static void warm_start_save() {
     if (out.empty()) return;
     char p[512];
     game_path(p, sizeof(p), "warm_blocks.txt");
-    // the file grew to 64 MB (2.5M lines) over runs: past 8 MB, rewrite it fresh with this run's +
-    // the last read cap, so the next launch parses little and starts fast
+    // (it grew to 64 MB / 2.5M lines over runs: past 32 MB only the newest 16 MB are kept, so the
+    // next launch parses little and starts fast - and never deletes the game's own code)
     long fsz = 0;
     if (std::FILE *r = std::fopen(p, "r")) { std::fseek(r, 0, SEEK_END); fsz = std::ftell(r); std::fclose(r); }
-    if (fsz > (8 << 20)) std::remove(p);
+    if (fsz > (32L << 20)) warm_start_compact(p, fsz);
     if (std::FILE *f = std::fopen(p, "a")) {
         for (const auto &l : out) std::fprintf(f, "%s\n", l.c_str());
         std::fclose(f);
@@ -3528,10 +3553,24 @@ extern "C" void arm_warm_start(void) {
     char lib[128];
     unsigned long long off, fpcr;
     size_t total = 0;
-    const size_t WARM_READ_CAP = 60000; // stop reading: the file grew to 64 MB / 2.5M lines, and
-                                        // parsing it all (a hash insert each) stalled the startup
+    // The file is appended in run order: its tail is the code the game ran most recently, which
+    // is the game's own (the startup lines were written in the first sessions). Reading from the
+    // head meant the warm start only ever pre-translated startup code from old sessions, while
+    // the in-game code was translated again every launch. Bounded: the last 6 MB, 200,000 lines
+    // (a whole list once grew to 64 MB, and parsing that stalled the startup).
+    long fsz = 0;
+    std::fseek(f, 0, SEEK_END);
+    fsz = std::ftell(f);
+    const long WARM_TAIL_BYTES = 6L << 20;
+    if (fsz > WARM_TAIL_BYTES) {
+        std::fseek(f, fsz - WARM_TAIL_BYTES, SEEK_SET);
+        for (int ch = 0; ch != '\n' && ch != EOF;) ch = std::fgetc(f); // (the cut first line)
+    } else {
+        std::fseek(f, 0, SEEK_SET);
+    }
+    const size_t WARM_READ_CAP = 200000;
     while (std::fscanf(f, "%127s %llx %llx", lib, &off, &fpcr) == 3) {
-        if (total >= WARM_READ_CAP) break; // stop reading (don't parse the whole 64 MB)
+        if (total >= WARM_READ_CAP) break; // stop reading (don't parse the whole file)
         {
             std::lock_guard<std::mutex> g(ws_m);
             char line[160];
@@ -3543,9 +3582,11 @@ extern "C" void arm_warm_start(void) {
     }
     // pre-translating the whole list at startup blocked the game (202,000 blocks = 28 s before it could
     // connect, Fortnite "Connecting" forever): only the first WARM_CAP per library (the hottest, kept in
-    // run order), which is where the load-time stalls were.
+    // run order), which is where the load-time stalls were. Roblox's list is mostly its own library's
+    // in-game code by now, which is what its frames wait on: it gets a deeper slice.
+    const bool roblox = droid_game_in("com.roblox.") != 0;
     {
-        const size_t WARM_CAP = 6000;
+        const size_t WARM_CAP = roblox ? 20000 : 6000;
         for (auto &kv : *by_lib)
             if (kv.second.size() > WARM_CAP) kv.second.resize(WARM_CAP);
     }

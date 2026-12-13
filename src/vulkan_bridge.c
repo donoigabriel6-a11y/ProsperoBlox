@@ -1306,7 +1306,11 @@ static void pace_frame(void) {
             if (g < 0.2) own = own > 0 ? own * 0.9 + o * 0.1 : o;
         }
         prev = t;
-        int want = half ? own > 0.018 : gaps > 0.030 && gaps < 0.042;
+        // Hold every frame 2 refreshes only for a game that cannot reach ~37 fps (its own work is
+        // 27 ms or more): then 30 steady beats 16/33 ms alternation. A game between 37 and 60 fps
+        // (Roblox in a busy place is around 20-26 ms a frame) is shown at every refresh instead -
+        // holding it at 2 used to cap it at 30 fps and add a wait to every frame.
+        int want = half ? own > 0.027 : gaps > 0.030 && gaps < 0.042;
         static int other; // frames in a row wanting the other way: a second of them to switch
         other = want != half ? other + 1 : 0;
         if (other >= 30) {
