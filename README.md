@@ -55,6 +55,29 @@ The title also plays the supplied theme while the Roblox splash is up; it fades 
 game's first frame is drawn. A frame rate counter is drawn at the top right all the time
 (`stats=0` in the app's `app_settings.txt` turns it off).
 
+## Performance
+
+The app is set up for heavy places on the PS5's GPU:
+
+- Roblox draws at **1280x720** and the app upscales the picture to the TV, with the
+  phone-class low quality preset: no MSAA, shadows, grass or post effects, voxel lighting,
+  and the lowest texture quality.
+- RADV is told the GPU has **4 GB of VRAM** instead of the 64 MB a phone driver reports, so
+  Roblox keeps its textures instead of evicting them all the time.
+- Roblox's Vulkan renderer makes hundreds of thousands of calls a second into the engine;
+  each one now copies only the arguments the call uses, and they are not timed unless a
+  profiler asks.
+
+`/data/homebrew/PPSA90001/data/app_settings.txt` changes the look (it is read at start):
+
+| `graphics=` | What you get |
+|---|---|
+| `0` | performance (the default): 1280x720, the low preset |
+| `1` | balanced: 1920x1080, quality 5, no MSAA |
+| `2` | Roblox's own graphics choices, at 1920x1080 |
+
+An app update replaces the app's folder: set `graphics` again after updating if you changed it.
+
 ## Porting a game
 
 Hydroid runs a game's own 64-bit ARM code on the PS5 (dynarmic) and answers the Android calls

@@ -155,11 +155,11 @@ int game_settings_save(void) {
 
 // ---- the app's settings (all games) ----------------------------------------------------
 
-app_settings_t app_settings = { 1, 1, 1, 0, 1, 0 };
+app_settings_t app_settings = { 1, 1, 1, 0, 1, 0, 0 };
 #define APP_SETTINGS APP0 "/data/app_settings.txt"
 
 void app_settings_load(void) {
-    app_settings = (app_settings_t){ 1, 1, 1, 0, 1, 0 };
+    app_settings = (app_settings_t){ 1, 1, 1, 0, 1, 0, 0 };
     FILE *f = fopen(APP_SETTINGS, "r");
     if (f) {
         char line[128];
@@ -172,20 +172,23 @@ void app_settings_load(void) {
             if (sscanf(line, "text_large=%d", &v) == 1) app_settings.text_large = v != 0;
             if (sscanf(line, "stats=%d", &v) == 1) app_settings.stats = v < 0 ? 0 : v > 2 ? 2 : v;
             if (sscanf(line, "theme=%d", &v) == 1) app_settings.theme = v != 0;
+            if (sscanf(line, "graphics=%d", &v) == 1) app_settings.graphics = v < 0 ? 0 : v > 2 ? 2 : v;
         }
         fclose(f);
     }
     // A one-game app has no Quick menu, but its stats overlay stays on: this app's frame rate is
     // part of what it is (top right, the FPS counter). app_settings.txt can still set stats=0.
-    droid_log("app: FPS cap %d, stats overlay %d", app_fps_cap_hz(), app_settings.stats);
+    droid_log("app: FPS cap %d, stats overlay %d, graphics %d", app_fps_cap_hz(), app_settings.stats,
+              app_settings.graphics);
 }
 
 int app_settings_save(void) {
     mkdir(APP0 "/data", 0777);
     FILE *f = fopen(APP_SETTINGS, "w");
     if (!f) return -1;
-    fprintf(f, "fps_cap=%d\nvibration=%d\nui_sounds=%d\ntext_large=%d\nstats=%d\ntheme=%d\n", app_settings.fps_cap,
-            app_settings.vibration, app_settings.ui_sounds, app_settings.text_large, app_settings.stats, app_settings.theme);
+    fprintf(f, "fps_cap=%d\nvibration=%d\nui_sounds=%d\ntext_large=%d\nstats=%d\ntheme=%d\ngraphics=%d\n", app_settings.fps_cap,
+            app_settings.vibration, app_settings.ui_sounds, app_settings.text_large, app_settings.stats, app_settings.theme,
+            app_settings.graphics);
     fclose(f);
     return 0;
 }

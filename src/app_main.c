@@ -1688,6 +1688,14 @@ static void run_apk(const char *file) {
         extern const char *java_package; // jni_impl.c: known before any of the game's code runs
         java_package = strdup(package);  // (the per-game fixes ask for it: droid_game_in)
     }
+    // The VRAM RADV advertises: the PS5's driver reports a phone's 64 MB, so an engine keeps its
+    // textures at a phone's size or evicts them all the time (Roblox logged "Video memory size:
+    // 67108864"). The console's memory is one pool (12 GB); 4 GB leaves the game the rest.
+    // (Mesa's driconf option, read from the environment before the device is made.)
+    if (droid_game_in("com.roblox.") && !getenv("override_vram_size")) {
+        setenv("override_vram_size", "4096", 1);
+        droid_log("roblox: RADV is told the GPU has 4 GB of VRAM (the console's memory is one pool)");
+    }
     // The Infinity Blade ports: the game itself comes from the player's own .ipa (in the app's game
     // folder), unpacked once here - on Android the port's launcher screen does it (ipa_install.c)
     if (droid_game_in("com.ib3port.,com.ib2port.,com.ib1port.")) {
@@ -2305,6 +2313,16 @@ int main(void) {
             say(1, "Android: %s", g.name);
             droid_startup_begin();
             game_settings_load(g.dir);
+            // A heavy Roblox place on this GPU: the whole picture at 1280x720 (the present upscales
+            // it to the TV) is the one setting that scales every pixel the game draws; the game's
+            // UI is laid out for a 720p phone screen, so its fixed sizes come out larger.
+            // graphics=1 (balanced) or 2 keeps 1080p.
+            if (!strncmp(g.id, "com.roblox.", 11) && app_settings.graphics == 0 && droid_game_w >= 1920) {
+                droid_game_w = 1280;
+                droid_game_h = 720;
+                jni_set_screen(droid_game_w, droid_game_h);
+                say(0, "roblox: the game draws at 1280x720, upscaled to the TV (graphics=1: 1080p)");
+            }
             run_marker_set();
             void droid_fd_limits(void); // linux_abi.c: the open-file limit
             droid_fd_limits();

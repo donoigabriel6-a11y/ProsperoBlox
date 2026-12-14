@@ -219,10 +219,16 @@ extern "C" size_t droid_jit_commit(void *base, size_t upto) {
 }
 
 extern "C" void droid_jit_free(void *p) { (void)p; } // lives as long as the title
-namespace { extern std::atomic<std::uint64_t> translated_instructions; }
-extern "C" std::uint64_t arm_translated_take(void) { return translated_instructions.exchange(0); } // since last asked
-namespace { extern std::atomic<std::uint64_t> exclusive_calls; }
-extern "C" std::uint64_t arm_exclusive_take(void) { return exclusive_calls.exchange(0); }
+namespace { extern std::atomic<std::uint64_t> translated_instructions; extern std::atomic<int> translate_counting; }
+extern "C" std::uint64_t arm_translated_take(void) { // since last asked
+    translate_counting.store(1, std::memory_order_relaxed); // (its reader: count from here on)
+    return translated_instructions.exchange(0);
+}
+namespace { extern std::atomic<std::uint64_t> exclusive_calls; extern std::atomic<int> exclusive_counting; }
+extern "C" std::uint64_t arm_exclusive_take(void) {
+    exclusive_counting.store(1, std::memory_order_relaxed); // (its reader: count from here on)
+    return exclusive_calls.exchange(0);
+}
 namespace { extern std::atomic<std::uint64_t> gc_stops; extern std::atomic<std::int64_t> gc_stop_slowest_ns; }
 namespace { extern std::atomic<std::uint64_t> gc_collections; extern std::atomic<std::int64_t> gc_world_ns, gc_world_longest_ns; }
 // the GC stops since last asked (threads stopped) and the slowest one's delay in ms
@@ -258,15 +264,15 @@ static std::uint8_t *stack_alloc(size_t size) {
     return new (std::nothrow) std::uint8_t[size];
 }
 
-// Calls a PS5 function with an ARM64 call's registers: x0-x5 -> rdi..r9,
-// x6/x7 and 32 stack words (a copy: the guest's own as far as the call has
-// them, then zeros) -> the x86 stack, v0-v7 -> xmm0-7 (raw bits, so float,
-// double and SIMD all pass). Android's AAPCS64 puts `...` args in registers
-// by class too; a printf-style call's stack words are counted from its format
-// (more than 8 of them: PUBG Mobile's voice library). Returns rax; xmm0 goes
-// to *v0_out.
+// Calls a PS5 function with an ARM64 call's registers: x0-x5 -> rdi..r9, x6/x7
+// and the stack words (x8 and up) -> the x86 stack - 8 words normally (Vulkan's
+// vkCmdPipelineBarrier takes ten arguments), or as many as a printf-style
+// call's format has (more than 8: PUBG Mobile's voice library) - and v0-v7 ->
+// xmm0-7 (raw bits, so float, double and SIMD all pass). Android's AAPCS64 puts
+// `...` args in registers by class too. Returns rax; xmm0 and rdx go to
+// *v0_out.
 extern "C" std::uint64_t arm_host_call(void *fn, const std::uint64_t *x, const void *v,
-                                       void *v0_out, const std::uint64_t *guest_sp);
+                                       void *v0_out, const std::uint64_t *guest_sp, long words);
 asm(R"(
     .text
     .p2align 4
@@ -277,77 +283,26 @@ arm_host_call:
     mov %rsp, %rbp
     push %rbx
     push %r12
-    sub $272, %rsp
-    mov %rdi, %r11
     mov %rcx, %rbx
+    mov %rdi, %r11
+    mov %r9, %rax
+    shl $3, %rax
+    add $47, %rax // (the 16 bytes of x6/x7 too, in a 32-byte-aligned frame)
+    and $-32, %rax
+    sub %rax, %rsp
     mov 48(%rsi), %rax
     mov %rax, 0(%rsp)
     mov 56(%rsi), %rax
     mov %rax, 8(%rsp)
-    mov 0(%r8), %rax
-    mov %rax, 16(%rsp)
-    mov 8(%r8), %rax
-    mov %rax, 24(%rsp)
-    mov 16(%r8), %rax
-    mov %rax, 32(%rsp)
-    mov 24(%r8), %rax
-    mov %rax, 40(%rsp)
-    mov 32(%r8), %rax
-    mov %rax, 48(%rsp)
-    mov 40(%r8), %rax
-    mov %rax, 56(%rsp)
-    mov 48(%r8), %rax
-    mov %rax, 64(%rsp)
-    mov 56(%r8), %rax
-    mov %rax, 72(%rsp)
-    mov 64(%r8), %rax
-    mov %rax, 80(%rsp)
-    mov 72(%r8), %rax
-    mov %rax, 88(%rsp)
-    mov 80(%r8), %rax
-    mov %rax, 96(%rsp)
-    mov 88(%r8), %rax
-    mov %rax, 104(%rsp)
-    mov 96(%r8), %rax
-    mov %rax, 112(%rsp)
-    mov 104(%r8), %rax
-    mov %rax, 120(%rsp)
-    mov 112(%r8), %rax
-    mov %rax, 128(%rsp)
-    mov 120(%r8), %rax
-    mov %rax, 136(%rsp)
-    mov 128(%r8), %rax
-    mov %rax, 144(%rsp)
-    mov 136(%r8), %rax
-    mov %rax, 152(%rsp)
-    mov 144(%r8), %rax
-    mov %rax, 160(%rsp)
-    mov 152(%r8), %rax
-    mov %rax, 168(%rsp)
-    mov 160(%r8), %rax
-    mov %rax, 176(%rsp)
-    mov 168(%r8), %rax
-    mov %rax, 184(%rsp)
-    mov 176(%r8), %rax
-    mov %rax, 192(%rsp)
-    mov 184(%r8), %rax
-    mov %rax, 200(%rsp)
-    mov 192(%r8), %rax
-    mov %rax, 208(%rsp)
-    mov 200(%r8), %rax
-    mov %rax, 216(%rsp)
-    mov 208(%r8), %rax
-    mov %rax, 224(%rsp)
-    mov 216(%r8), %rax
-    mov %rax, 232(%rsp)
-    mov 224(%r8), %rax
-    mov %rax, 240(%rsp)
-    mov 232(%r8), %rax
-    mov %rax, 248(%rsp)
-    mov 240(%r8), %rax
-    mov %rax, 256(%rsp)
-    mov 248(%r8), %rax
-    mov %rax, 264(%rsp)
+    xor %ecx, %ecx
+.Lhc_copy:
+    cmp %r9, %rcx
+    jae .Lhc_done
+    mov (%r8,%rcx,8), %rax
+    mov %rax, 16(%rsp,%rcx,8)
+    inc %rcx
+    jmp .Lhc_copy
+.Lhc_done:
     movups 0(%rdx), %xmm0
     movups 16(%rdx), %xmm1
     movups 32(%rdx), %xmm2
@@ -356,8 +311,8 @@ arm_host_call:
     movups 80(%rdx), %xmm5
     movups 96(%rdx), %xmm6
     movups 112(%rdx), %xmm7
+    mov 0(%rsi), %rdi
     mov %rsi, %r10
-    mov 0(%r10), %rdi
     mov 8(%r10), %rsi
     mov 16(%r10), %rdx
     mov 24(%r10), %rcx
@@ -365,9 +320,9 @@ arm_host_call:
     mov 40(%r10), %r9
     mov $8, %eax
     call *%r11
+    lea -16(%rbp), %rsp
     movups %xmm0, (%rbx)
     mov %rdx, 16(%rbx)
-    lea -16(%rbp), %rsp
     pop %r12
     pop %rbx
     pop %rbp
@@ -380,7 +335,9 @@ namespace {
 using Dynarmic::A64::Vector;
 using VAddr = std::uint64_t;
 std::atomic<std::uint64_t> translated_instructions{ 0 };
+std::atomic<int> translate_counting{ 0 }; // (its readers switch it on: every translated instruction counted)
 std::atomic<std::uint64_t> exclusive_calls{ 0 };
+std::atomic<int> exclusive_counting{ 0 }; // (its readers switch it on: a fetch_add per atomic op is not free)
 
 extern "C" long arm_linux_syscall(long n, const std::uint64_t *a); // arm_imports.c
 extern "C" int arm_trace_enter(int id, std::uint64_t *x, std::uint64_t *sp); // arm_trace.c
@@ -407,7 +364,7 @@ constexpr size_t MAX_CPUS = 256;
 constexpr size_t FIRST_CPUS = 128;
 constexpr size_t LATE_CACHE_BYTES = 8 << 20, LATE_NESTED_CACHE_BYTES = 4 << 20;
 constexpr int MAX_DEPTH = 8;
-// arm_host_call copies 8 words above the guest SP: keep them inside the stack.
+// arm_host_call copies the call's stack words from above the guest SP: keep them inside the stack.
 constexpr size_t STACK_TOP_PAD = 256;
 constexpr size_t TLS_WORDS = 1024;
 
@@ -416,6 +373,10 @@ constexpr size_t TLS_WORDS = 1024;
 // Java mode on ART: the JNIEnv/JavaVM pointers at the ARM border (arm_arg0_hooks)
 static std::uint64_t (*arg0_to_host)(std::uint64_t);
 static std::uint64_t (*arg0_to_guest)(std::uint64_t);
+
+// The per-function time report (ArmProf): its readers say when they want it, and only then is
+// each call timed (two rdtsc were 1.5% of a heavy game's frame time; nobody read them by default).
+std::atomic<int> thunk_profile{ 0 };
 
 struct Thunk {
     const char *name;
@@ -429,6 +390,7 @@ struct Thunk {
     int ret8 = 0;      // returns a jboolean: only its low byte (x86 leaves the rest of rax as it was)
     int fmt_arg = -2;  // printf / scanf style: its format's argument (-1 none, -2 not known yet)
     int fmt_scan = 0;  // (a scanf: a '*' there is no argument)
+    int list_args = -1; // execl / execlp: its arguments end with NULL (-1 not known yet)
 };
 
 // printf / scanf style functions: which argument is the format
@@ -439,7 +401,8 @@ static int format_arg(const char *n, int *scan) {
         { "__sprintf_chk", 3, 0 },  { "__snprintf_chk", 4, 0 },   { "__fprintf_chk", 2, 0 },   { "__printf_chk", 1, 0 },
         { "scanf", 0, 1 },          { "sscanf", 1, 1 },           { "fscanf", 1, 1 },          { "swprintf", 2, 0 },
         { "wprintf", 0, 0 },        { "fwprintf", 1, 0 },         { "swscanf", 1, 1 },         { "__isoc99_sscanf", 1, 1 },
-        { "__isoc99_scanf", 0, 1 }, { "__isoc99_fscanf", 1, 1 },
+        { "__isoc99_scanf", 0, 1 }, { "__isoc99_fscanf", 1, 1 },  { "err", 1, 0 },             { "errx", 1, 0 },
+        { "warn", 0, 0 },           { "warnx", 0, 0 },            { "__android_log_assert", 2, 0 },
     };
     for (const auto &f : fns)
         if (std::strcmp(n, f.name) == 0) {
@@ -448,6 +411,17 @@ static int format_arg(const char *n, int *scan) {
         }
     return -1;
 }
+// execl / execlp: the arguments after the path are pointers, ending with a NULL (the 7th and
+// 8th come in x6/x7, the rest on the stack). How many stack words to copy: through its NULL,
+// or 0 when the list already ends in a register.
+static int exec_stack_words(const std::uint64_t *x, const std::uint64_t *guest_sp) {
+    for (int i = 1; i < 8; i++)
+        if (!x[i]) return 0; // (ends in a register: the fixed copy of x6/x7 is all it needs)
+    for (int i = 0; i < 30; i++)
+        if (!guest_sp[i]) return i + 1;
+    return 30;
+}
+
 // How many stack words a printf / scanf call has: the format's conversions after the fixed
 // arguments (integers and pointers in x0-x7 first, floating point in v0-v7 first, the rest on
 // the stack, AAPCS64). At least 8 (what every call gets), at most 32.
@@ -884,7 +858,8 @@ struct Cpu final : Dynarmic::A64::UserCallbacks {
     // the translator reads each instruction it translates through here: counted (a stutter
     // with many is new code being translated)
     std::optional<std::uint32_t> MemoryReadCode(VAddr a) override {
-        translated_instructions.fetch_add(1, std::memory_order_relaxed);
+        if (translate_counting.load(std::memory_order_relaxed)) // (a Unity host's report reads it)
+            translated_instructions.fetch_add(1, std::memory_order_relaxed);
         if (my_info) my_info->translated.fetch_add(1, std::memory_order_relaxed);
         return rd<std::uint32_t>(a);
     }
@@ -897,7 +872,8 @@ struct Cpu final : Dynarmic::A64::UserCallbacks {
     void MemoryWrite128(VAddr a, Vector v) override { wr(a, v); }
 
     template <typename T> bool exclusive(VAddr a, T v, T expected) {
-        exclusive_calls.fetch_add(1, std::memory_order_relaxed); // the speed report: atomics out of the JIT
+        if (exclusive_counting.load(std::memory_order_relaxed)) // (the speed report: atomics out of the JIT)
+            exclusive_calls.fetch_add(1, std::memory_order_relaxed);
         return __atomic_compare_exchange_n(reinterpret_cast<T *>(a), &expected, v, false,
                                            __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
     }
@@ -981,10 +957,8 @@ struct Cpu final : Dynarmic::A64::UserCallbacks {
         std::uint64_t x[8];
         Vector v[8];
         Vector v0[2]{}; // xmm0, then rdx
-        for (int i = 0; i < 8; i++) {
-            x[i] = jit->GetRegister(i);
-            v[i] = jit->GetVector(i);
-        }
+        for (int i = 0; i < 8; i++) x[i] = jit->GetRegister(i);
+        for (int i = 0; i < 8; i++) v[i] = jit->GetVector(i);
         int trace_this = droid_host_trace && host_trace_lines.fetch_add(1) < 200000;
         if (trace_this) {
             char at[96];
@@ -1010,28 +984,40 @@ struct Cpu final : Dynarmic::A64::UserCallbacks {
         info->lr.store(te.lr, std::memory_order_relaxed);
         for (int a = 0; a < 4; a++) info->args[a].store(x[a], std::memory_order_relaxed);
         info->calls.fetch_add(1, std::memory_order_relaxed);
-        info->sp.store(jit->GetSP(), std::memory_order_relaxed);
-        info->in_call.store(1, std::memory_order_relaxed);
-        // the call's stack words: 8 (as always), or as many as a printf-style format has
-        if (t.fmt_arg == -2) t.fmt_arg = format_arg(t.name, &t.fmt_scan);
         const std::uint64_t *guest_sp = reinterpret_cast<const std::uint64_t *>(jit->GetSP());
+        info->sp.store(reinterpret_cast<std::uint64_t>(guest_sp), std::memory_order_relaxed);
+        info->in_call.store(1, std::memory_order_relaxed);
+        // The call's stack words: 8 (x6..x13: Vulkan's functions take ten arguments),
+        // or as many as a printf-style format has; an execl's list ends at its NULL.
+        if (t.fmt_arg == -2) t.fmt_arg = format_arg(t.name, &t.fmt_scan);
+        if (t.list_args < 0)
+            t.list_args = (t.name[0] == 'e' && t.name[1] == 'x' && t.name[2] == 'e' && t.name[3] == 'c' &&
+                           t.name[4] == 'l' && t.name[5] && t.name[5] == 'p') ||
+                          (t.name[0] == 'e' && t.name[1] == 'x' && t.name[2] == 'e' && t.name[3] == 'c' &&
+                           t.name[4] == 'l' && !t.name[5]);
         int words = 8;
+        if (t.list_args) words = exec_stack_words(x, guest_sp);
         if (t.fmt_arg >= 0) {
             const std::uint64_t fa = t.fmt_arg < 8 ? jit->GetRegister(t.fmt_arg) : guest_sp[t.fmt_arg - 8];
             const bool wide = (t.name[0] == 's' && t.name[1] == 'w') || std::strstr(t.name, "wprintf") != nullptr;
             if (fa > 0x10000 && fa < 0x800000000000ull)
                 words = format_stack_words(reinterpret_cast<const char *>(fa), t.fmt_arg + 1, t.fmt_scan, wide);
         }
-        std::uint64_t stack_words[32];
-        for (int k = 0; k < 32; k++) stack_words[k] = k < words ? guest_sp[k] : 0;
-        const std::uint64_t t0 = __builtin_ia32_rdtsc();
-        const std::uint64_t r = arm_host_call(t.fn, x, v, v0, stack_words);
-        info->in_call.store(0, std::memory_order_relaxed);
-        t.calls.fetch_add(1, std::memory_order_relaxed);
-        const std::uint64_t spent = __builtin_ia32_rdtsc() - t0;
-        t.cycles.fetch_add(spent, std::memory_order_relaxed);
         if (t.blocking < 0) t.blocking = is_blocking(t.name);
-        if (t.blocking) blocked_cycles += spent;
+        // Timed only for the sampler (tools.txt "ArmProf": the per-function report) and for a
+        // wait (a thread's idle time): rdtsc twice on every call was ~1.5% of Roblox's time.
+        const bool prof = thunk_profile.load(std::memory_order_relaxed) != 0;
+        const std::uint64_t t0 = (prof || t.blocking) ? __builtin_ia32_rdtsc() : 0;
+        const std::uint64_t r = arm_host_call(t.fn, x, v, v0, guest_sp, words);
+        info->in_call.store(0, std::memory_order_relaxed);
+        if (t0) {
+            const std::uint64_t spent = __builtin_ia32_rdtsc() - t0;
+            if (prof) {
+                t.calls.fetch_add(1, std::memory_order_relaxed);
+                t.cycles.fetch_add(spent, std::memory_order_relaxed);
+            }
+            if (t.blocking) blocked_cycles += spent;
+        }
         const std::uint64_t r8 = t.ret8 ? (r & 0xff) : r; // (ARM code reads the whole w0 / x0)
         te.ret = r8;
         if (calldiff_on()) calldiff_log(t.name, te.lr, x, r8);
@@ -2600,6 +2586,7 @@ extern "C" std::uint64_t arm_guest_stack(std::uint64_t *size) {
 extern "C" std::uint64_t arm_thread_blocked_cycles(void) { return blocked_cycles; }
 
 extern "C" void arm_profile_dump(double elapsed_ms, int top) {
+    thunk_profile.store(1, std::memory_order_relaxed); // (its reader: from here on, time each call)
     static std::uint64_t prev_calls[MAX_THUNKS], prev_cycles[MAX_THUNKS];
     static std::uint64_t prev_tsc;
     static double tsc_per_ms;
@@ -3282,7 +3269,9 @@ static void *armprof_thread(void *) {
 extern "C" int arm_prof_force = 0; // a host that wants the sampler without tools.txt (Roblox's start-up)
 extern "C" void arm_prof_start(void) {
     static std::atomic<bool> on{ false };
-    if ((!droid_tool("ArmProf") && !arm_prof_force) || on.exchange(true)) return;
+    if (!droid_tool("ArmProf") && !arm_prof_force) return;
+    thunk_profile.store(1, std::memory_order_relaxed);
+    if (on.exchange(true)) return;
     pthread_t th;
     pthread_attr_t a; // its own stack size: the console's default thread stack is small
     pthread_attr_init(&a);

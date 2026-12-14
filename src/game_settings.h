@@ -130,6 +130,7 @@ typedef struct {
     int text_large; // the menus' text a size up (a couch far from the TV); off by default
     int stats;      // the in-game stats overlay, every game: 0 off, 1 the frame rate (default), 2 the full panel
     int theme;      // the Quick menu's look: 0 the default (dark green), 1 dark (neutral grey)
+    int graphics;   // Roblox's look: 0 performance (default: a phone's low quality), 1 balanced, 2 the game's own
 } app_settings_t;
 extern app_settings_t app_settings;
 // the FPS cap in frames a second (0: off)

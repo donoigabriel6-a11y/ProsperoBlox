@@ -1479,6 +1479,28 @@ static char *rbx_client_settings(void) {
         droid_log("roblox: client settings: frame target %s fps (%s)", hz,
                   strstr(json, want) ? "set" : "could not add");
     }
+    // The look, on the TV: a phone-class GPU drawing 1080p needs Roblox's low quality to hold a
+    // heavy place's frame rate. app_settings.txt graphics=2 gives the game its own choices back.
+    if (json && app_settings.graphics < 2) {
+        const int perf = app_settings.graphics == 0;
+        json = rbx_setting_set(json, "DFIntDebugFRMQualityLevelOverride", perf ? "1" : "5");
+        json = rbx_setting_set(json, "FIntRomarkStartWithGraphicQualityLevel", perf ? "1" : "5");
+        // the picture's pixels: 1280x720 in performance (921 kilopixels, the present upscales
+        // the whole frame to the TV), 1920x1080 balanced
+        json = rbx_setting_set(json, "DFIntDebugDynamicRenderKiloPixels", perf ? "921" : "2073");
+        json = rbx_setting_set(json, "FIntDebugForceMSAASamples", "1"); // one sample: no MSAA
+        json = rbx_setting_set(json, "DFFlagTextureQualityOverrideEnabled", "True");
+        json = rbx_setting_set(json, "DFIntTextureQualityOverride", perf ? "0" : "1");
+        json = rbx_setting_set(json, "FIntFRMMaxGrassDistance", perf ? "0" : "300");
+        json = rbx_setting_set(json, "FIntFRMMinGrassDistance", perf ? "0" : "100");
+        if (perf) { // no post effects, shadows or the future lighting: the voxel one is a phone's
+            json = rbx_setting_set(json, "FFlagDisablePostFx", "True");
+            json = rbx_setting_set(json, "DFFlagDebugRenderForceTechnologyVoxel", "True");
+            json = rbx_setting_set(json, "FIntRenderShadowIntensity", "0");
+        }
+        droid_log("roblox: client settings: graphics %s", perf ? "performance (low quality, 720p, no MSAA, no shadows)"
+                                                               : "balanced (quality 5, no MSAA)");
+    }
     // tools.txt "RbxFLog": Roblox's own log categories on (FLog levels are fast flags: put them in the settings it gets)
     extern int droid_tool(const char *name); // game_settings.c
     if (json && droid_tool("RbxFLog")) {

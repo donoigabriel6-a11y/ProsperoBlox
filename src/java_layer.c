@@ -8436,6 +8436,7 @@ static jvalue rbx_platform_params_body(void) {
 
 static jvalue rbx_device_params_body(void) {
     extern const char *droid_version_name; // app_main.c
+    extern int droid_game_w, droid_game_h; // game_settings.c: the screen it draws at (720p: performance)
     jobj *o = new_obj("com/roblox/engine/jni/model/DeviceParams");
     o->field[0].l = jstr("GoogleAndroidApp");
     o->field[1].l = jstr(droid_version_name && droid_version_name[0] ? droid_version_name : "2.748.1527");
@@ -8444,9 +8445,11 @@ static jvalue rbx_device_params_body(void) {
     o->field[4].l = jstr("24049RN28L"); // deviceName (the Build model)
     o->field[5].l = jstr("");
     o->field[6].i = 8192;               // deviceTotalMemoryMB
-    o->field[7].i = 1080;
-    o->field[8].i = 1920;
-    o->field[9].l = jstr("1920x1080");
+    o->field[7].i = droid_game_h;
+    o->field[8].i = droid_game_w;
+    char res[32];
+    snprintf(res, sizeof(res), "%dx%d", droid_game_w, droid_game_h);
+    o->field[9].l = jstr(res);
     o->field[10].z = 0;
     o->field[11].z = 0;
     o->field[12].i = 512;               // largeMemoryClass
