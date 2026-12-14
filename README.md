@@ -7,10 +7,19 @@ its own, not Roblox's `PPSA26384`, so it can sit beside Roblox's own entry in a 
 
 **It does not include Roblox.** You supply your own arm64 Roblox XAPK/APK.
 
+**[ProsperoStore](https://prosperostore.net/app/PPSA90001/)** · [latest release](https://github.com/donoigabriel6-a11y/ProsperoBlox/releases/latest) · [build from source](BUILD.md)
+
 ## Install
 
-1. Download the `prosperoblox-ps5` artifact from **Actions → Build ProsperoBlox** (or build it
-   locally with `bash tools/build-local.sh` and use `dist/PPSA90001`).
+Install it from **ProsperoStore**: the app is listed as **ProsperoBlox** (`PPSA90001`) on the
+Emulators shelf, and the store installs it and keeps it up to date. Its page is
+[prosperostore.net/app/PPSA90001](https://prosperostore.net/app/PPSA90001/).
+
+Or install it by hand:
+
+1. Download `PPSA90001.zip` from the [latest release](https://github.com/donoigabriel6-a11y/ProsperoBlox/releases/latest)
+   and unpack it (or take the `prosperoblox-ps5` artifact from **Actions → Build ProsperoBlox**,
+   or build it locally with `bash tools/build-local.sh` and use `dist/PPSA90001`).
 2. Copy `PPSA90001` to `/data/homebrew/PPSA90001` on the console (FTP).
 3. Put your Roblox XAPK/APK in `/data/hydroid/games/` (create it if needed). The file name does
    not matter; with several versions there, the newest is used.
