@@ -7,7 +7,7 @@ its own, not Roblox's `PPSA26384`, so it can sit beside Roblox's own entry in a 
 
 **It does not include Roblox.** You supply your own arm64 Roblox XAPK/APK.
 
-**[ProsperoStore](https://prosperostore.net/app/PPSA90001/)** · [latest release](https://github.com/donoigabriel6-a11y/ProsperoBlox/releases/latest) · [build from source](BUILD.md)
+**[ProsperoStore](https://prosperostore.net/app/PPSA90001/)** · [latest release](https://github.com/donoigabriel6-a11y/ProsperoBlox/releases/latest) · [build from source](BUILD.md) [Discord](https://discord.gg/pVv8pt2QBn)
 
 ## Install
 
