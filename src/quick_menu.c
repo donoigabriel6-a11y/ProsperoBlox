@@ -952,8 +952,9 @@ static void km_convert(int to_tv) { // the keymap's points: the game's screen <-
     for (int i = 0; i < m.km.count; i++) f(m.km.button[i].x, m.km.button[i].y, &m.km.button[i].x, &m.km.button[i].y);
     if (m.km.stick_r > 0) f(m.km.stick_x, m.km.stick_y, &m.km.stick_x, &m.km.stick_y);
     if (m.km.stick2_r > 0) f(m.km.stick2_x, m.km.stick2_y, &m.km.stick2_x, &m.km.stick2_y);
-    // (a joystick's reach: in the game's pixels, as the TV's scale goes)
-    const float k = phone_view() ? (to_tv ? 1080.0f / droid_game_h : (float)droid_game_h / 1080.0f) : 1;
+    // (a joystick's reach: in the game's pixels, as the TV's scale goes: the game's height fills
+    // the TV's, upright or wide at 720p)
+    const float k = to_tv ? 1080.0f / droid_game_h : (float)droid_game_h / 1080.0f;
     m.km.stick_r *= k, m.km.stick2_r *= k;
 }
 static void editor_enter(void) {

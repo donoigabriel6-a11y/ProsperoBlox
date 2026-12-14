@@ -64,16 +64,23 @@ static inline void view_rect(int sw, int sh, int *x, int *y, int *w, int *h) {
     if (pw > sw) pw = sw;
     *x = (sw - pw) / 2, *y = 0, *w = pw, *h = sh;
 }
-// A point of the game's screen on the TV's 1920x1080 (the same point outside the phone view)
+// A point of the game's screen on the TV's 1920x1080 (the same on a 1080p game: the picture fills
+// the screen; 1280x720 is scaled up, as the present does)
 static inline void view_to_tv(float gx, float gy, float *tx, float *ty) {
-    if (!phone_view()) { *tx = gx, *ty = gy; return; }
+    if (!phone_view()) {
+        *tx = gx * 1920.0f / droid_game_w, *ty = gy * 1080.0f / droid_game_h;
+        return;
+    }
     int x, y, w, h;
     view_rect(1920, 1080, &x, &y, &w, &h);
     *tx = x + gx * w / droid_game_w, *ty = y + gy * h / droid_game_h;
 }
 // ...and back: a point of the TV on the game's screen (the Keymap Editor: placed on the TV's picture)
 static inline void view_from_tv(float tx, float ty, float *gx, float *gy) {
-    if (!phone_view()) { *gx = tx, *gy = ty; return; }
+    if (!phone_view()) {
+        *gx = tx * droid_game_w / 1920.0f, *gy = ty * droid_game_h / 1080.0f;
+        return;
+    }
     int x, y, w, h;
     view_rect(1920, 1080, &x, &y, &w, &h);
     *gx = (tx - x) * droid_game_w / w, *gy = (ty - y) * droid_game_h / h;

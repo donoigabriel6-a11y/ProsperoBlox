@@ -383,13 +383,11 @@ static int64_t glide_start_ms = -1;
 // game is smaller there, and in the middle)
 static int grid_get(dpad_grid *g) {
     if (!dpad_grid_get(g)) return 0;
-    if (phone_view()) {
-        const float k = (float)droid_game_h / 1080; // TV pixels -> the game's
-        view_from_tv(g->cx, g->cy, &g->cx, &g->cy);
-        view_from_tv(g->x0, g->y0, &g->x0, &g->y0);
-        view_from_tv(g->x1, g->y1, &g->x1, &g->y1);
-        g->pitch_x *= k, g->pitch_y *= k;
-    }
+    const float k = (float)droid_game_h / 1080; // TV pixels -> the game's (a 720p game too)
+    view_from_tv(g->cx, g->cy, &g->cx, &g->cy);
+    view_from_tv(g->x0, g->y0, &g->x0, &g->y0);
+    view_from_tv(g->x1, g->y1, &g->x1, &g->y1);
+    g->pitch_x *= k, g->pitch_y *= k;
     return 1;
 }
 static void grid_request(float gx, float gy) { // around a point of the game's
