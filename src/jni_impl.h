@@ -13,6 +13,10 @@ void jni_set_app(const char *package, const char *apk_path, const char *lib_dir,
 // A function the game registered with RegisterNatives, by its Java name.
 void *jni_find_native(const char *name);
 
+// The screen the Android layer reports (Display / DeviceParams): 1920x1080, or 1280x720 for
+// Roblox's performance graphics.
+void jni_set_screen(int w, int h);
+
 // ACE's app shell: its runtime's initialize, as its attachBaseContext calls it (after libanort.so's JNI_OnLoad)
 void jni_app_shell_initialize(void);
 

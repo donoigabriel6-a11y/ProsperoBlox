@@ -25,7 +25,7 @@ dyn_out=${DYNARMIC_OUT:-$HOME/ps5/ps5droid/build-dynarmic}
 boost=${BOOST_DIR:-$HOME/ps5/ps5droid/third_party/boost}
 zlib=${ZLIB_DIR:-$vk/.deps/native/zlib/zlib-1.3.2}
 gles=${GLES:-ps5-opengl}
-export PS5_CLANG=${PS5_CLANG:-$(command -v clang || command -v clang-18)}
+export PS5_CLANG=${PS5_CLANG:-$(command -v clang-18 || command -v clang)} # (clang-18 first: a newer clang on the PATH broke arm_imports.c's va_list code)
 
 title_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["titleId"])' "$param")
 cc() { PS5_PAYLOAD_SDK="$sdk" sh "$vk/tooling/prospero-clang18" "$@"; }
@@ -58,13 +58,16 @@ if [[ -n ${SKIP_FFMPEG:-} ]]; then
     ffmpeg_libs=()
     echo "==> Skipping FFmpeg (video player will be disabled)"
 fi
-cflags=(-O2 -march=znver2 -Wall -std=gnu11 -I"$repo/src" -I"$fjni" -I"$repo/src/compat" -I"$mbedtls_src/include"
+cflags=(-O2 -march=znver2 -Wall -Wframe-larger-than=16384 -std=gnu11 -I"$repo/src" -I"$fjni" -I"$repo/src/compat" -I"$mbedtls_src/include"
     -I"$repo/third_party" -I"$repo/third_party/minimp3" -idirafter "$ffmpeg/include" '-DMBEDTLS_USER_CONFIG_FILE="mbedtls_hydroid.h"')
 if [[ -n ${SKIP_FFMPEG:-} ]]; then
     cflags+=("-DHYDROID_NO_FFMPEG")
 fi
 cc "${cflags[@]}" -c "$repo/src/app_main.c" -o "$work/obj/app_main.o"
 cc "${cflags[@]}" -c "$repo/src/soloader.c" -o "$work/obj/soloader.o"
+# SQLite (third_party/sqlite, public domain) for src/store_guard.c; its names stay ours
+cc -O2 -march=znver2 -w -std=gnu11 -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_TEMP_STORE=3 -DSQLITE_DQS=0 -D__signbit=store_signbit -DSQLITE_MINIMUM_FILE_DESCRIPTOR=0 \
+    -c "$repo/third_party/sqlite/sqlite3.c" -o "$work/obj/sqlite3.o"
 # Vulkan headers: RADV's build publishes them with the archive, but a GLES-only
 # build (CI) has no RADV, so it can point VULKAN_HEADERS at Vulkan-Headers.
 vk_include=${VULKAN_HEADERS:-$vk/.deps/native/radv-release/include}
@@ -72,8 +75,8 @@ if [[ ! -f $vk_include/vulkan/vulkan.h ]]; then
     echo "!! Vulkan headers not found at $vk_include/vulkan/vulkan.h (set VULKAN_HEADERS)" >&2
     exit 2
 fi
-for f in android_shim wide32 ipa_install vfile imangi_xls texspy phone_gl https game_backup firebase_rc mediandk video_tex video_player gameactivity_host write_behind guest_heap big_files thread_place libc_extra gtasa_host cocos_host mortar_host blast_host ps5_keyboard ps5_input epoll_kqueue hoyo_login web_check qr bionic_shim native_activity display opensl arm_imports linux_abi apk godot_host \
-    arm_modules unity_host java_layer vulkan_bridge overlay_stats quick_menu ui_icons sensors dpad_grid keymap vk_ps5 overlay_art game_settings ui_gl ui_font ui_sound game_file net_shim libc_missing unity_patch apk_sign arm_trace; do
+for f in rbx_cache rbx_download android_shim wide32 ipa_install vfile imangi_xls texspy phone_gl https game_backup firebase_rc mediandk video_tex video_player gameactivity_host write_behind guest_heap big_files thread_place libc_extra gtasa_host cocos_host mortar_host blast_host ps5_keyboard ps5_input epoll_kqueue hoyo_login web_check qr bionic_shim native_activity display opensl arm_imports linux_abi apk godot_host \
+    arm_modules unity_host java_layer vulkan_bridge overlay_stats quick_menu ui_icons sensors dpad_grid keymap vk_ps5 overlay_art game_settings ui_gl ui_font ui_sound game_file net_shim libc_missing unity_patch apk_sign arm_trace apk_verify game_update rbx_native store_guard droid_locale x86_probe x86_imports; do
     # FFmpeg is disabled in CI (SKIP_FFMPEG): mediandk.c and video_player.c
     # need libavcodec/libavformat headers that are not available; stub them instead.
     [[ -n ${SKIP_FFMPEG:-} && ($f == mediandk || $f == video_player) ]] && continue

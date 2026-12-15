@@ -218,6 +218,33 @@ static long remove_tree(const char *path) {
     return n;
 }
 
+// The game's version (its versionCode) this folder's unpacked files are of: another one now (a new
+// version of the game kept in the same folder, its account with it - app_main.c single_game_pick)
+// and what was unpacked from the old file goes - apk/, apk-lib/, app_assets/ (unpacked again by
+// size: a file of the new version as big as the old one would have stayed). The game's own data
+// (its account, its caches) is in game_data_dir and stays.
+void game_version_note(long long vc) {
+    if (vc <= 0) return;
+    char p[400];
+    long long had = 0;
+    FILE *f = fopen(game_path(p, sizeof(p), "game-version.txt"), "r");
+    if (f) {
+        if (fscanf(f, "%lld", &had) != 1) had = 0;
+        fclose(f);
+    }
+    if (had == vc) return;
+    if (had > 0) {
+        static const char *const unpacked[] = { "apk", "apk-lib", "app_assets", NULL };
+        long n = 0;
+        for (int i = 0; unpacked[i]; i++) n += remove_tree(game_path(p, sizeof(p), unpacked[i]));
+        droid_log("game: version %lld here now (was %lld): the old version's unpacked files removed (%ld)", vc, had, n);
+    }
+    if ((f = fopen(game_path(p, sizeof(p), "game-version.txt"), "w"))) {
+        fprintf(f, "%lld\n", vc);
+        fclose(f);
+    }
+}
+
 long game_clear(const char *dir, int everything) {
     // ours, always kept: the Options, the game's name/icon/engine notes
     static const char *const ours[] = { "settings.txt", "game-info.txt", "icon.rgba", "engine.txt", "tools.txt", NULL };
@@ -295,6 +322,7 @@ int game_delete(const char *file, const char *dir) {
 
 // ---- the fast data folder ------------------------------------------------------------------
 // (PC tests: DROID_FAST_ROOT=<a folder> stands in for it)
+#include "store_guard.h"
 void big_files_setup(const char *fast, const char *game_dir);
 // /download0 is where an app installed with downloadDataSize puts its fast area. Not every title
 // has one - Roblox's did not - and then its cache runs on /app0/data, where the log measured an
@@ -323,7 +351,7 @@ static const char *fast_root(void) {
 // our files: they stay in the game's folder (the rest moves to the data folder once)
 // (with what we make again from the game's file or keep for a launch: the assets unpacked, the
 // shader and translation caches, the run marker, the debug tools' captures)
-static const char *const ours_kept[] = { "apk", "apk-lib", "settings.txt", "game-info.txt", "icon.rgba", "engine.txt",
+static const char *const ours_kept[] = { "apk", "apk-lib", "game-version.txt", "settings.txt", "game-info.txt", "icon.rgba", "engine.txt",
                                          "tools.txt", "obb", "data-moved.txt", "xtool.txt", "xtool-names.txt",
                                          "javamap.txt", "touchmap.txt", "maps.txt", "big", "big-files.txt",
                                          "last-run.txt", "launcher.txt", "warm_blocks.txt", "client_settings.json",
@@ -548,6 +576,7 @@ void game_data_prepare(void) {
     }
     droid_log("data: the game's own files are in %s (fast)", fast);
     snprintf(game_data_dir, sizeof(game_data_dir), "%s", fast);
+    store_guard_run(fast, from_before); // store_guard.c: Roblox's asset store put right before the engine opens it
     big_files_setup(fast, game_dir); // big_files.c: its big files on the disk that writes them fast
 }
 

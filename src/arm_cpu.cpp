@@ -2123,8 +2123,16 @@ extern "C" std::uint64_t arm_callback_dispatch(std::uint64_t guest, std::uint64_
 // carries: the 9th and on go on the ARM stack): x0, the JNIEnv, made the ARM one as a trampoline's
 // call makes it (without that the ARM code got our JNIEnv's table and hung: Fortnite's 7-argument
 // version information, 2026-11-29)
+// X86Native (x86_imports.c): the game is an x86-64 library run natively - calls and callbacks are
+// native ones then, no ARM code in the process
+extern "C" int droid_x86_game;
+extern "C" uint64_t x86_native_call(uint64_t fn, const uint64_t *x, int nx, const float *f, int nf, const uint64_t *stk, int nstk);
 extern "C" std::uint64_t arm_call_jni(std::uint64_t guest, const std::uint64_t *args, int nx, const std::uint64_t *stk,
                                       int nstk, int *ok) {
+    if (droid_x86_game) {
+        if (ok) *ok = 1;
+        return x86_native_call(guest, args, nx, nullptr, 0, stk, nstk);
+    }
     std::uint64_t x[8] = {};
     for (int i = 0; i < nx && i < 8; i++) x[i] = args[i];
     for (int i = 0, n = swap_count.load(); i < n; i++)
@@ -2169,6 +2177,7 @@ arm_callback_entry:
 
 extern "C" void *arm_callback(std::uint64_t guest) {
     if (!guest) return nullptr;
+    if (droid_x86_game) return reinterpret_cast<void *>(guest); // already native code
     // One of our own thunks: call the PS5 function directly.
     const auto stubs = reinterpret_cast<std::uint64_t>(stub_page);
     if (stub_page && guest >= stubs && guest < stubs + MAX_THUNKS * 8) {
@@ -2197,6 +2206,7 @@ extern "C" void *arm_callback(std::uint64_t guest) {
 // game registered, called from here with more arguments than a trampoline carries
 extern "C" std::uint64_t arm_callback_guest(const void *tramp) {
     if (!tramp) return 0;
+    if (droid_x86_game) return reinterpret_cast<std::uint64_t>(tramp);
     std::lock_guard<std::mutex> lock(cb_lock);
     for (const auto &kv : callbacks)
         if (kv.second == tramp) return kv.first;
@@ -2363,6 +2373,10 @@ extern "C" void arm_pthread_exit(std::uint64_t value) {
 // the stack (GameActivity's onTouchEventNative has 17)
 extern "C" uint64_t arm_call_full(uint64_t fn, const uint64_t *x, int nx, const float *f, int nf, const uint64_t *stk,
                                   int nstk, int *ok) {
+    if (droid_x86_game) {
+        if (ok) *ok = 1;
+        return x86_native_call(fn, x, nx, f, nf, stk, nstk);
+    }
     std::uint64_t xr[8] = {};
     for (int i = 0; i < nx && i < 8; i++) xr[i] = x[i];
     Vector v[8] = {};
@@ -2380,6 +2394,10 @@ extern "C" uint64_t arm_call_full(uint64_t fn, const uint64_t *x, int nx, const 
 }
 
 extern "C" uint64_t arm_call(uint64_t fn, const uint64_t *args, int count, int *ok) {
+    if (droid_x86_game) {
+        if (ok) *ok = 1;
+        return x86_native_call(fn, args, count, nullptr, 0, nullptr, 0);
+    }
     std::uint64_t x[8] = {};
     for (int i = 0; i < count && i < 8; i++) x[i] = args[i];
     std::uint64_t r = 0;
@@ -2459,6 +2477,7 @@ extern "C" int arm_depth(void) { return ts.depth; }
 
 // One line per ARM thread: inside which PS5 function (blocked?) or running ARM
 // code, called from where, and how many calls it made since the last report.
+extern "C" volatile int arm_report_deep = 0; // android_shim.c: longer stacks while a leave is sampled
 extern "C" void arm_threads_report(void) {
     static std::uint64_t last_calls[MAX_THREAD_INFO];
     const int n = std::min(thread_info_count.load(), MAX_THREAD_INFO);
@@ -2528,7 +2547,7 @@ extern "C" void arm_threads_report(void) {
              !std::strcmp(call, "pthread_cond_timedwait") || !std::strcmp(call, "futex") || !std::strcmp(call, "read") ||
              !std::strcmp(call, "syscall"))) {
             int shown = 0;
-            const int main_thread = role && !std::strcmp(role, "UnityMain");
+            const int main_thread = (role && !std::strcmp(role, "UnityMain")) || arm_report_deep;
             const int most = main_thread ? 24 : 8, span = main_thread ? 16384 : 4096;
             for (int off = 0; off < span && shown < most; off += 8) {
                 std::uint64_t v = *reinterpret_cast<const std::uint64_t *>(t.sp.load() + off);
@@ -3510,11 +3529,22 @@ static void warm_start_save() {
 }
 extern "C" void arm_warm_flush(void) { if (warm_start_on()) warm_start_save(); if (warm_on() == 1) warm_save(); }
 static void *warm_save_thread(void *) {
-    // Unreal never calls arm_translate_report (that saved these); write them every 10 s instead
+    // Unreal never calls arm_translate_report (that saved these); write them every 10 s instead.
+    // On Roblox (external /app0 install), avoid writing warm_blocks.txt every 10 s for tiny counts.
+    const bool rbx = droid_game_in("com.roblox.") != 0;
+    int ticks = 0;
     for (;;) {
         struct timespec ts = { 10, 0 };
         nanosleep(&ts, nullptr);
-        if (warm_start_on()) warm_start_save();
+        ticks++;
+        if (warm_start_on()) {
+            bool do_save = !rbx || (ticks % 6 == 0);
+            if (!do_save) {
+                std::lock_guard<std::mutex> g(ws_m);
+                do_save = ws_new.size() >= 256;
+            }
+            if (do_save) warm_start_save();
+        }
         if (warm_on() == 1) warm_save();
     }
     return nullptr;

@@ -5,6 +5,10 @@ game engine for the PS5) configured with its own title id, name and icon and `si
 (`com.roblox.client`), so the app starts Roblox directly instead of a launcher. The title id is
 its own, not Roblox's `PPSA26384`, so it can sit beside Roblox's own entry in a store.
 
+Roblox runs **natively**: the app downloads the x86-64 library Roblox publishes for the same
+version and runs it on the PS5's processor, instead of translating the ARM64 library. The ARM64
+path stays as the fallback.
+
 **It does not include Roblox.** You supply your own arm64 Roblox XAPK/APK.
 
 **[ProsperoStore](https://prosperostore.net/app/PPSA90001/)** · [latest release](https://github.com/donoigabriel6-a11y/ProsperoBlox/releases/latest) · [build from source](BUILD.md) · [Discord](https://discord.gg/pVv8pt2QBn)
@@ -30,7 +34,9 @@ replaces its folder. Roblox's data (login, settings, cache) lives in `/data/andr
 and survives updates.
 
 The app starts Roblox automatically. If no game file is there, the console shows a notification
-with the folder to put it in instead of starting into nothing.
+with the folder to put it in instead of starting into nothing. The first native start downloads
+about 55 MB (the x86-64 library for the installed Roblox version), checks Roblox's signature and
+keeps it in `/data/hydroid/native/`; later starts use it.
 
 ## Keyboard and mouse
 
@@ -67,6 +73,18 @@ The app is set up for heavy places on the PS5's GPU:
 - Roblox's Vulkan renderer makes hundreds of thousands of calls a second into the engine;
   each one now copies only the arguments the call uses, and they are not timed unless a
   profiler asks.
+
+**Native x86-64 (new):** Roblox's own x86-64 library runs directly on the PS5's processor instead
+of the ARM64 library under translation. The app downloads it once for the installed Roblox version
+(about 55 MB), verifies Roblox's signature and keeps it in `/data/hydroid/native/`. If it cannot be
+downloaded, or two native starts in a row fail, the app uses the ARM64 path for five starts and
+then tries native again. `ForceArm64` in the app's `data/tools.txt` forces ARM64. Native support is
+**Donas4Ceos**' work (upstream PR #4).
+
+The app also repairs Roblox's cache at start (entries whose file is missing are dropped so Roblox
+asks for them again), keeps the cache database in memory with crash-safe saves (`NoRamDb` turns it
+off), updates Roblox only when its server asks for it, checks every APK against Roblox's signing
+certificate, and keeps Vulkan's pipeline cache between starts.
 
 `/data/homebrew/PPSA90001/data/app_settings.txt` changes the look (it is read at start):
 
