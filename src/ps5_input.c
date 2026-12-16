@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "android_shim.h"
 
@@ -79,7 +80,7 @@ _Static_assert(sizeof(mouse_record) == 40, "mouse record");
 #define KB_SLOTS (KB_USERS * KB_DEVICES)
 #define MICE 4
 
-static struct {
+typedef struct {
     int handle;
     int user;
     int index;
@@ -92,8 +93,14 @@ static struct {
     uint16_t keys[16];
     unsigned changes;      // state dumps logged (a keyboard held for an hour must not fill the log)
     unsigned errors;       // read / read-state calls that failed
-} kb[KB_SLOTS];
-static int kb_count;
+    unsigned attempts;     // open attempts (only the first failure is logged)
+} kb_slot;
+static kb_slot kb[KB_SLOTS];
+static int kb_users_n;     // the user list the slots were built from
+static int kb_open_count;  // keyboards opened (ps5_input_keyboard_count)
+static int kb_inited, mouse_inited;
+static int mouse_user;
+static int64_t last_probe_ms;
 static uint8_t kb_down[256]; // every connected keyboard's keys together (the engine sees one keyboard)
 static int mice[MICE];
 static uint32_t mouse_buttons[MICE];
@@ -101,6 +108,15 @@ static uint8_t mouse_seen[MICE];
 static unsigned mouse_reads[MICE], mouse_samples[MICE], mouse_moves[MICE], mouse_clicks[MICE], mouse_wheels[MICE];
 static unsigned mouse_errors[MICE];
 static int opened;
+
+// Hot-plug and reconnects (from OdobGames' upstream keyboard and mouse work, roblox-ps5 commit
+// 693c372 / Issue #6): the devices are re-scanned every 2 s, a handle that stops answering is
+// closed, and a keyboard or mouse plugged in later is opened when it appears.
+static int64_t hid_now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
 
 static int user_initial(void) {
     int user = -1;
@@ -141,78 +157,116 @@ static void kb_key_list(char *out, size_t cap, const kb_record *r) {
     if (!out[0]) snprintf(out, cap, "-");
 }
 
-static int kb_handle_known(int h) {
-    for (int i = 0; i < kb_count; i++)
-        if (kb[i].handle == h) return 1;
-    return 0;
-}
-
-static void open_keyboards(const int *users, int user_count, int *null_opens) {
+static void kb_try_open(int s) {
     static const keyboard_open_param zero;
-    int logged = 0;
-    kb_count = 0;
-    for (int u = 0; u < user_count && kb_count < KB_SLOTS; u++)
-        for (int index = 0; index < KB_DEVICES && kb_count < KB_SLOTS; index++) {
-            int h = sceKeyboardOpen(users[u], 0, index, &zero);
-            const int param_rc = h;
-            int null_param = 0;
-            if (h < 0) {
-                h = sceKeyboardOpen(users[u], 0, index, NULL);
-                null_param = h >= 0;
-                if (null_param) (*null_opens)++;
-            }
-            if (logged++ < 32)
-                droid_log("input: keyboard open user %d index %d: parameter %#x%s", users[u], index,
-                          (unsigned)param_rc,
-                          param_rc >= 0 ? "" : h >= 0 ? ", NULL worked" : ", NULL failed too");
-            if (h < 0) continue;
-            if (kb_handle_known(h)) continue; // the same device under another user: one stream
-            kb[kb_count].handle = h;
-            kb[kb_count].user = users[u];
-            kb[kb_count].index = index;
-            kb[kb_count].null_param = null_param;
-            kb_count++;
+    kb_slot *k = &kb[s];
+    if (k->handle >= 0) return;
+    const int first = k->attempts == 0;
+    k->attempts++;
+    int h = sceKeyboardOpen(k->user, 0, k->index, &zero);
+    const int param_rc = h;
+    int null_param = 0;
+    if (h < 0) {
+        h = sceKeyboardOpen(k->user, 0, k->index, NULL);
+        null_param = h >= 0;
+    }
+    if (h < 0) {
+        if (first)
+            droid_log("input: keyboard open user %d index %d: parameter %#x%s", k->user, k->index,
+                      (unsigned)param_rc, param_rc >= 0 ? "" : ", NULL failed too");
+        return;
+    }
+    for (int j = 0; j < KB_SLOTS; j++)
+        if (kb[j].handle >= 0 && kb[j].handle == h) { // the same device under another user: one stream
+            sceKeyboardClose(h);
+            if (first) droid_log("input: keyboard user %d index %d: the same device as another stream", k->user, k->index);
+            return;
         }
+    k->handle = h;
+    k->null_param = null_param;
+    k->connected = 0;
+    k->seen = 0;
+    k->errors = 0;
+    k->length = 0;
+    k->modifiers = 0;
+    memset(k->keys, 0, sizeof(k->keys));
+    memset(k->last, 0, sizeof(k->last));
+    kb_open_count++;
+    droid_log("input: keyboard user %d index %d: %sopened %#x%s (%d keyboard(s))", k->user, k->index,
+              first ? "" : "hot-plug, ", (unsigned)h, null_param ? " with NULL" : "", kb_open_count);
 }
 
-static void open_mice(int user) {
+static void open_keyboards(const int *users, int user_count) {
+    if (user_count > KB_USERS) user_count = KB_USERS;
+    memset(kb, 0, sizeof(kb));
+    for (int s = 0; s < KB_SLOTS; s++) kb[s].handle = -1;
+    kb_users_n = user_count;
+    for (int u = 0; u < user_count; u++)
+        for (int i = 0; i < KB_DEVICES; i++)
+            kb[u * KB_DEVICES + i].user = users[u], kb[u * KB_DEVICES + i].index = i;
+    kb_open_count = 0;
+    for (int s = 0; s < user_count * KB_DEVICES; s++) kb_try_open(s);
+}
+
+static int mice_open_count(void) {
+    int n = 0;
+    for (int i = 0; i < MICE; i++) n += mice[i] >= 0;
+    return n;
+}
+static int open_mouse_index(int user, int i, int first) {
     static const mouse_open_param behavior_one = { 1, { 0 } };
-    int count = 0, fallbacks = 0, logged = 0;
-    for (int i = 0; i < MICE; i++) {
-        mice[i] = -1;
-        mouse_buttons[i] = 0;
-        mouse_seen[i] = 0;
-        mouse_reads[i] = mouse_samples[i] = mouse_moves[i] = mouse_clicks[i] = mouse_wheels[i] = 0;
-        mouse_errors[i] = 0;
-        int h = sceMouseOpen(user, 0, i, &behavior_one);
-        const int param_rc = h;
-        int how = 0; // 0: parameter, 1: NULL, 2: the system user
-        if (h < 0) {
-            h = sceMouseOpen(user, 0, i, NULL);
-            how = 1;
-        }
-        if (h < 0 && user != 0xff) {
-            h = sceMouseOpen(0xff, 0, i, &behavior_one);
-            how = 2;
-        }
-        if (h < 0 && user != 0xff) {
-            h = sceMouseOpen(0xff, 0, i, NULL);
-            how = 2;
-        }
-        if (logged++ < MICE)
-            droid_log("input: mouse open index %d: behavior-1 %#x%s", i, (unsigned)param_rc,
-                      param_rc >= 0 ? "" : h >= 0 ? (how == 1 ? ", NULL worked" : ", the system user worked")
-                                                   : ", every form failed");
-        if (h < 0) continue;
-        int dup = 0;
-        for (int j = 0; j < i; j++)
-            if (mice[j] == h) dup = 1;
-        if (dup) continue; // the same device under another user: one stream
-        mice[i] = h;
-        count++;
-        if (how) fallbacks++;
+    int h = sceMouseOpen(user, 0, i, &behavior_one);
+    const int param_rc = h;
+    int how = 0; // 0: parameter, 1: NULL, 2: the system user
+    if (h < 0) h = sceMouseOpen(user, 0, i, NULL), how = 1;
+    if (h < 0 && user != 0xff) h = sceMouseOpen(0xff, 0, i, &behavior_one), how = 2;
+    if (h < 0 && user != 0xff) h = sceMouseOpen(0xff, 0, i, NULL), how = 2;
+    if (h < 0) {
+        if (first)
+            droid_log("input: mouse open index %d: behavior-1 %#x, every form failed", i, (unsigned)param_rc);
+        return 0;
     }
-    droid_log("input: mouse %d opened (%d needed a fallback), user %d", count, fallbacks, user);
+    for (int j = 0; j < MICE; j++)
+        if (j != i && mice[j] >= 0 && mice[j] == h) { // the same device under another user: one stream
+            sceMouseClose(h);
+            if (first) droid_log("input: mouse index %d: the same device as another stream", i);
+            return 0;
+        }
+    mice[i] = h;
+    mouse_buttons[i] = 0;
+    mouse_seen[i] = 0;
+    mouse_reads[i] = mouse_samples[i] = mouse_moves[i] = mouse_clicks[i] = mouse_wheels[i] = 0;
+    mouse_errors[i] = 0;
+    droid_log("input: mouse index %d: %sopened %#x%s, user %d (%d mouse(s))", i, first ? "" : "hot-plug, ",
+              (unsigned)h, how == 0 ? "" : how == 1 ? " with NULL" : " with the system user", user, mice_open_count());
+    return 1;
+}
+static void open_mice(int user) {
+    mouse_user = user;
+    for (int i = 0; i < MICE; i++) mice[i] = -1;
+    for (int i = 0; i < MICE; i++) open_mouse_index(user, i, 1);
+}
+
+// Hot-plug: once every 2 s, open what is not open (a device plugged in after the start), and
+// retry module initialisation if it was not accepted.
+static void probe_devices(void) {
+    const int64_t now = hid_now_ms();
+    if (last_probe_ms && now - last_probe_ms < 2000) return;
+    last_probe_ms = now;
+    if (!kb_inited) {
+        sceSysmoduleLoadModule(KB_MODULE);
+        const int kr = sceKeyboardInit();
+        kb_inited = kr == 0 || kr == (int)0x80DA0004;
+    }
+    if (!mouse_inited) {
+        sceSysmoduleLoadModule(MOUSE_MODULE);
+        const int mr = sceMouseInit();
+        mouse_inited = mr == 0 || mr == (int)0x80DF0004;
+    }
+    for (int s = 0; s < kb_users_n * KB_DEVICES; s++)
+        if (kb[s].handle < 0) kb_try_open(s);
+    for (int i = 0; i < MICE; i++)
+        if (mice[i] < 0) open_mouse_index(mouse_user, i, 0);
 }
 
 int ps5_input_open(void) {
@@ -230,19 +284,20 @@ int ps5_input_open(void) {
     const int km = sceSysmoduleLoadModule(KB_MODULE);
     const int kr = sceKeyboardInit();
     const int priv = sceKeyboardSetProcessPrivilege(1);
-    int null_opens = 0;
-    open_keyboards(users, user_count, &null_opens);
-    droid_log("input: keyboard module %#x, init %#x, privilege %#x, %d opened (%d needed NULL), user %d, %d users, %d indexes",
-              (unsigned)km, (unsigned)kr, (unsigned)priv, kb_count, null_opens, user, user_count, KB_DEVICES);
+    kb_inited = kr == 0 || kr == (int)0x80DA0004;
+    open_keyboards(users, user_count);
+    droid_log("input: keyboard module %#x, init %#x, privilege %#x, %d opened, user %d, %d users, %d indexes",
+              (unsigned)km, (unsigned)kr, (unsigned)priv, kb_open_count, user, user_count, KB_DEVICES);
 
     const int mm = sceSysmoduleLoadModule(MOUSE_MODULE);
     const int mr = sceMouseInit();
+    mouse_inited = mr == 0 || mr == (int)0x80DF0004;
     droid_log("input: mouse module %#x, init %#x", (unsigned)mm, (unsigned)mr);
     open_mice(user);
-    return kb_count > 0 || mice[0] >= 0 || mice[1] >= 0 || mice[2] >= 0 || mice[3] >= 0;
+    return kb_open_count > 0 || mice_open_count() > 0;
 }
 
-int ps5_input_keyboard_count(void) { return kb_count; }
+int ps5_input_keyboard_count(void) { return kb_open_count; }
 
 static void kb_apply_union(const uint8_t *now, const ps5_input_handlers *h) {
     if (!h || !h->key) {
@@ -280,7 +335,7 @@ static void keyboard_poll(const ps5_input_handlers *h) {
     static int queue_drained;
     int queue_records = 0;
 
-    for (int i = 0; i < kb_count; i++) {
+    for (int i = 0; i < kb_users_n * KB_DEVICES; i++) {
         if (kb[i].handle < 0) continue;
         if (!queue_drained) { // (once: the events that were queued before the app polls; ReadState is the stream)
             kb_record queued[16];
@@ -295,6 +350,10 @@ static void keyboard_poll(const ps5_input_handlers *h) {
             if (kb[i].errors++ < 3)
                 droid_log("input: keyboard user %d index %d read-state: %#x", kb[i].user, kb[i].index, (unsigned)rc);
             if (kb[i].connected) droid_log("input: keyboard user %d index %d: the state stopped answering", kb[i].user, kb[i].index);
+            sceKeyboardClose(kb[i].handle);
+            kb[i].handle = -1;
+            kb[i].attempts = 0;
+            kb_open_count--;
             kb[i].connected = 0;
             memset(kb[i].last, 0, sizeof(kb[i].last));
             continue;
@@ -366,8 +425,19 @@ static void mouse_poll(const ps5_input_handlers *h) {
             const int room = (int)(sizeof(records) / sizeof(records[0])) - count;
             const int n = sceMouseRead(mice[i], dst, room);
             if (n <= 0) {
-                if (n < 0 && mouse_errors[i]++ < 3)
-                    droid_log("input: mouse %d read: %#x", i, (unsigned)n);
+                if (n < 0) {
+                    if (mouse_errors[i]++ < 3)
+                        droid_log("input: mouse %d read: %#x", i, (unsigned)n);
+                    // 0x80df0002 is "no new state"; anything else: the device went away
+                    if (n != (int)0x80DF0002) {
+                        for (uint32_t bit = 1; bit <= 0x10; bit <<= 1)
+                            if ((mouse_buttons[i] & bit) && h && h->mouse_button) h->mouse_button((int)bit, 0);
+                        mouse_buttons[i] = 0;
+                        mouse_seen[i] = 0;
+                        sceMouseClose(mice[i]);
+                        mice[i] = -1;
+                    }
+                }
                 break;
             }
             count += n > room ? room : n;
@@ -423,6 +493,7 @@ static void mouse_poll(const ps5_input_handlers *h) {
 
 void ps5_input_poll(const ps5_input_handlers *handlers) {
     if (!opened) return;
+    probe_devices();
     keyboard_poll(handlers);
     mouse_poll(handlers);
 }

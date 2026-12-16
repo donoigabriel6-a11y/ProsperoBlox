@@ -376,7 +376,7 @@ static void rbx_mouse_move(float x, float y, float dx, float dy) {
 extern float droid_cursor_x, droid_cursor_y; // unity_host.c
 static int64_t now_ms_i(void);
 static int64_t cursor_used_ms;
-static uint64_t rbx_in_key_fn, rbx_in_wheel_fn;
+static uint64_t rbx_in_key_fn, rbx_in_wheel_fn, rbx_in_mlock_fn;
 static void *rbx_in_key_cls;
 static int rbx_in_exp;                 // 1: a game is running; 0: the Lua app (Home)
 static int rbx_gp_up;                  // the pad is connected to Roblox (below)
@@ -581,10 +581,26 @@ static void rbx_phys_key(unsigned usage, int down) {
     }
 }
 // the mouse: its counts move a pointer of ours over the game's screen; the engine gets both
-// the absolute point and the delta, as the app's Java does.
+// the absolute point and the delta, as the app's Java does. While the engine has the mouse
+// captured (FPS camera / Shift Lock) or the right button is held to turn the camera, the pointer
+// stays at the centre and the engine gets the raw deltas, as OdobGames' upstream mouse capture
+// does (roblox-ps5 commit 693c372, Issue #6), and the cursor is hidden.
 static float rbx_phys_x = -1, rbx_phys_y = -1;
+static int rbx_mouse_lock, rbx_right_down;
+static int rbx_mouse_captured(void) { return rbx_mouse_lock || rbx_right_down; }
+static int rbx_is_mouse_locked(void) {
+    if (!rbx_in_mlock_fn) return 0;
+    int ok = 0;
+    const uint64_t xr[2] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls };
+    return (arm_call_full(rbx_in_mlock_fn, xr, 2, NULL, 0, NULL, 0, &ok) & 1) != 0;
+}
 static void rbx_phys_mouse_move(int dx, int dy) {
     if (rbx_phys_x < 0) rbx_phys_x = SCREEN_W / 2, rbx_phys_y = SCREEN_H / 2;
+    if (rbx_mouse_captured()) {
+        rbx_mouse_move(SCREEN_W * 0.5f, SCREEN_H * 0.5f, (float)dx, (float)dy);
+        cursor_used_ms = now_ms_i();
+        return;
+    }
     rbx_phys_x += dx;
     rbx_phys_y += dy;
     if (rbx_phys_x < 0) rbx_phys_x = 0;
@@ -598,24 +614,47 @@ static void rbx_phys_mouse_move(int dx, int dy) {
 }
 static void rbx_phys_mouse_button(int button, int down) {
     if (rbx_phys_x < 0) rbx_phys_x = SCREEN_W / 2, rbx_phys_y = SCREEN_H / 2;
+    const int was_captured = rbx_mouse_captured();
+    if (button == 2) rbx_right_down = down; // right button held: the camera turns
     if (!rbx_in_mbtn_fn) return;
+    // the engine's button index: 0 left, 1 right, 2 middle, 3 back, 4 forward (ps5_input's bits)
+    int index = -1;
+    if (button == 1) index = 0;
+    else if (button == 2) index = 1;
+    else if (button == 4) index = 2;
+    else if (button == 8) index = 3;
+    else if (button == 16) index = 4;
+    if (index < 0) return;
+    const int captured = was_captured || rbx_mouse_captured();
     const uint64_t xr[4] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls, (uint64_t)(down != 0),
-                             (uint64_t)(button - 1) };
-    const float fr[2] = { rbx_phys_x, rbx_phys_y };
+                             (uint64_t)index };
+    const float fr[2] = { captured ? SCREEN_W * 0.5f : rbx_phys_x, captured ? SCREEN_H * 0.5f : rbx_phys_y };
     rbx_call(rbx_in_mbtn_fn, xr, 4, fr, 2);
 }
 static void rbx_phys_mouse_wheel(int delta) {
     if (rbx_phys_x < 0) rbx_phys_x = SCREEN_W / 2, rbx_phys_y = SCREEN_H / 2;
     if (!rbx_in_wheel_fn) return;
-    const float fr[3] = { rbx_phys_x, rbx_phys_y, (float)delta };
+    const int captured = rbx_mouse_captured();
+    const float fr[3] = { captured ? SCREEN_W * 0.5f : rbx_phys_x, captured ? SCREEN_H * 0.5f : rbx_phys_y,
+                          (float)delta };
     const uint64_t xr[2] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls };
     rbx_call(rbx_in_wheel_fn, xr, 2, fr, 3);
 }
 static void rbx_phys_poll(void) {
     static const ps5_input_handlers handlers = { rbx_phys_key, rbx_phys_mouse_move, rbx_phys_mouse_button,
                                                  rbx_phys_mouse_wheel };
+    rbx_mouse_lock = rbx_is_mouse_locked();
     ps5_input_poll(&handlers);
     rbx_key_tick();
+    // a keyboard plugged in after the start (or removed): Roblox's input device list follows it
+    static int kb_told = -1;
+    const int kb_present = ps5_input_keyboard_count() > 0;
+    if (kb_told < 0) kb_told = kb_present;
+    else if (kb_present != kb_told) {
+        kb_told = kb_present;
+        java_input_keyboard_present(kb_present);
+        droid_log("roblox: console keyboard %s", kb_present ? "connected" : "disconnected");
+    }
 }
 
 static void rbx_gp_tick(void);
@@ -791,7 +830,7 @@ static void cursor_tick(void) {
     dpad_tick(t);
     keymap_tick(ga_km_finger);
     if (cursor_pressing) cursor_used_ms = t;
-    if (rbx_in_mmove_fn) {
+    if (rbx_in_mmove_fn && !rbx_mouse_captured()) {
         if (cursor_pressing || rbx_mx < 0) {
             rbx_mx = droid_cursor_x, rbx_my = droid_cursor_y;
         } else if (droid_cursor_x != rbx_mx || droid_cursor_y != rbx_my) {
@@ -799,7 +838,7 @@ static void cursor_tick(void) {
             rbx_mx = droid_cursor_x, rbx_my = droid_cursor_y;
         }
     }
-    droid_cursor_shown = cursor_used_ms && t - cursor_used_ms < 3000;
+    droid_cursor_shown = !rbx_mouse_captured() && cursor_used_ms && t - cursor_used_ms < 3000;
 }
 static int ga_r2, ga_click, ga_cross; // what holds the cursor's finger: R2, the touchpad's click, Cross
 static void ga_cursor_hold(void) {
@@ -2470,15 +2509,16 @@ static void rbx_boot(void *env_, void *surface_, void *(*exp)(const char *)) {
     rbx_in_mmove_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeInputInterface_nativePassMouseMove");
     rbx_in_mbtn_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeInputInterface_nativePassMouseButton");
     rbx_in_wheel_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeInputInterface_nativePassMouseWheel");
+    rbx_in_mlock_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeInputInterface_nativeGetMainWindowIsMouseLockedCenter");
     rbx_in_key_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeGLInterface_nativePassKeyEvent");
     rbx_in_key_cls = strdup("com/roblox/engine/jni/NativeGLInterface");
     rbx_set_bg_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeGLInterface_setTaskSchedulerBackgroundMode");
     rbx_send_event_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeGLInterface_nativeAppBridgeV2SendAppEventOnGameLoaded");
     droid_log("roblox: input natives nativePassInput %s, nativePassMouseMove %s, nativePassMouseButton %s, "
-              "nativePassMouseWheel %s, nativePassKeyEvent %s",
+              "nativePassMouseWheel %s, nativeGetMainWindowIsMouseLockedCenter %s, nativePassKeyEvent %s",
               rbx_in_touch_fn ? "found" : "MISSING", rbx_in_mmove_fn ? "found" : "MISSING",
               rbx_in_mbtn_fn ? "found" : "MISSING", rbx_in_wheel_fn ? "found" : "MISSING",
-              rbx_in_key_fn ? "found" : "MISSING");
+              rbx_in_mlock_fn ? "found" : "MISSING", rbx_in_key_fn ? "found" : "MISSING");
     char *json = rbx_client_settings();
     settings_fn init_settings = (settings_fn)exp("Java_com_roblox_engine_jni_NativeGLInterface_nativeInitClientSettings");
     if (json && init_settings) {

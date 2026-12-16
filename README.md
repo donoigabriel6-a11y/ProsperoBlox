@@ -41,9 +41,9 @@ keeps it in `/data/hydroid/native/`; later starts use it.
 ## Keyboard and mouse
 
 The console's own keyboard and mouse work in Roblox: plug them in (or pair a Bluetooth keyboard
-or mouse) before starting the app. Roblox receives their keys and mouse buttons directly, so
-chat typing, keyboard shortcuts, a game's own key bindings, mouse aim and clicking the Roblox
-menus all work beside the DualSense.
+or mouse) at any time, before or after the app starts. Roblox receives their keys and mouse
+buttons directly, so chat typing, keyboard shortcuts, a game's own key bindings, mouse aim and
+clicking the Roblox menus all work beside the DualSense.
 
 - **Keyboard:** letters, digits, Enter, Esc, Space, Tab, Backspace, the modifiers, the arrow
   keys, F1-F24, the keypad, Home / End / Page Up / Page Down / Insert / Delete. Held keys repeat
@@ -52,10 +52,19 @@ menus all work beside the DualSense.
   arrow keys also tilt the pad's left stick, Space is Cross (jump) and Esc is Start (the Roblox
   menu) in a game, and the arrows / Enter / Esc move Home's selection. In a text box every key
   edits the text, whether or not a game has the keyboard bound.
-- **Mouse:** movement, left / right / middle buttons, and the wheel.
+- **Mouse:** movement, left / right / middle buttons, and the wheel. In a game, holding the
+  right button turns the camera; when Roblox captures the mouse (first-person or Shift Lock) the
+  mouse looks around and the cursor is hidden.
+- **Hot-plug:** the console's devices are re-scanned every 2 s, so a USB or Bluetooth keyboard or
+  mouse connected after the app started is picked up, and one that stops answering is reopened
+  when it comes back.
 - **Pad:** everything the app has always done (the pad can still act as the cursor with the
   touchpad click). After leaving a game the pad is connected again once Roblox has rebuilt its
   input, so Home responds to it as it does on the app's first start.
+
+The hot-plug detection and FPS / Shift-Lock mouse capture are ported from **OdobGames**' upstream
+keyboard and mouse support ([roblox-ps5](https://github.com/OdobGames/roblox-ps5), commit
+`693c372`, Issue #6) into this fork's input layer.
 
 The title also plays the supplied theme while the Roblox splash is up; it fades out when the
 game's first frame is drawn. A frame rate counter is drawn at the top right all the time
@@ -312,6 +321,17 @@ streams it live while it runs:
 ```bash
 python3 tools/live_log.py --host <console IP>
 ```
+
+## Credits
+
+- **Hydroid** — the Android-on-PS5 engine this title is built on.
+- **[OdobGames](https://github.com/OdobGames)** — the [roblox-ps5](https://github.com/OdobGames/roblox-ps5)
+  fork this project builds on: the native x86-64 path (01.003.001), the cache repair and in-memory
+  cache database, the signature-checked updater, DualSense haptics, the console's language, and the
+  per-thread signal stacks. The USB/Bluetooth keyboard and mouse hot-plug and the FPS / Shift-Lock
+  mouse capture come from its keyboard and mouse work (commit `693c372`, PR #6).
+- **Donas4Ceos** — the native x86-64 start and fallback work, merged upstream as PR #4.
+- **[darkxex](https://github.com/darkxex)** — ps5-opengl and the ProsperoStore catalog.
 
 ## License
 
