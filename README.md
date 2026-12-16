@@ -11,7 +11,7 @@ path stays as the fallback.
 
 **It does not include Roblox.** You supply your own arm64 Roblox XAPK/APK.
 
-**[ProsperoStore](https://prosperostore.net/app/PPSA90001/)** · [latest release](https://github.com/donoigabriel6-a11y/ProsperoBlox/releases/latest) · [build from source](BUILD.md) · [Discord](https://discord.gg/pVv8pt2QBn)
+**[ProsperoStore](https://prosperostore.net/app/PPSA90001/)** · [latest release](https://github.com/donoigabriel6-a11y/ProsperoBlox/releases/latest) · [build from source](BUILD.md) · [Credits](#credits) · [Discord](https://discord.gg/pVv8pt2QBn)
 
 ## Install
 
@@ -322,6 +322,10 @@ streams it live while it runs:
 python3 tools/live_log.py --host <console IP>
 ```
 
+## License
+
+GPL-3.0 ([LICENSE](LICENSE)).
+
 ## Credits
 
 - **Hydroid** — the Android-on-PS5 engine this title is built on.
@@ -332,7 +336,3 @@ python3 tools/live_log.py --host <console IP>
   mouse capture come from its keyboard and mouse work (commit `693c372`, PR #6).
 - **Donas4Ceos** — the native x86-64 start and fallback work, merged upstream as PR #4.
 - **[darkxex](https://github.com/darkxex)** — ps5-opengl and the ProsperoStore catalog.
-
-## License
-
-GPL-3.0 ([LICENSE](LICENSE)).
