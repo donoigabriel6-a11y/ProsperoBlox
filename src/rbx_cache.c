@@ -9,7 +9,11 @@
 #include <unistd.h>
 #include "rbx_cache.h"
 
-#ifndef RBX_TEST
+#ifdef RBX_TEST
+int rbx_test_anon_fd(void);
+extern size_t rbx_test_limit; // (the test's budget, instead of the console's free memory)
+#define ANON_FD() rbx_test_anon_fd()
+#else
 int shm_open(const char *, int, mode_t);
 #define ANON_FD() shm_open((const char *)1, O_RDWR, 0600)
 #endif
@@ -21,16 +25,24 @@ void droid_trim_title_heap(void);
 
 #define MB ((size_t)1 << 20)
 #define SLOTS 16384
+#define BUCKETS 8192
 #define MAX_COPY (12 * MB)
 typedef struct {
     char *key;
+    uint64_t hash;
     unsigned char *data;
     size_t len;
     uint64_t age;
     struct stat st;
+    int hprev, hnext; // hash chain: slot index + 1 (0: none)
+    int lprev, lnext; // least recently used first: slot index + 1 (0: none)
+    int freenext;     // free list: slot index + 1 (0: none)
 } entry;
 static entry cache[SLOTS];
-static uint64_t hashes[SLOTS];
+static int buckets[BUCKETS];   // slot index + 1 (0: empty)
+static int free_head;          // dropped slots to reuse: slot index + 1
+static int fresh_slots = SLOTS; // slots never used yet (taken from the end)
+static int lru_head, lru_tail;  // oldest, newest (slot index + 1)
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t age, generation = 1;
 static size_t resident, limit;
@@ -52,44 +64,89 @@ static uint64_t path_hash(const char *s) {
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) h = (h ^ *p) * 1099511628211ull;
     return h ? h : 1;
 }
-static void drop(entry *e) {
-    const int idx = (int)(e - cache);
+static void hash_link(int s) {
+    entry *e = &cache[s];
+    const int b = (int)(e->hash & (BUCKETS - 1));
+    e->hprev = 0;
+    e->hnext = buckets[b];
+    if (buckets[b]) cache[buckets[b] - 1].hprev = s + 1;
+    buckets[b] = s + 1;
+}
+static void hash_unlink(int s) {
+    entry *e = &cache[s];
+    const int b = (int)(e->hash & (BUCKETS - 1));
+    if (e->hprev) cache[e->hprev - 1].hnext = e->hnext;
+    else buckets[b] = e->hnext;
+    if (e->hnext) cache[e->hnext - 1].hprev = e->hprev;
+    e->hprev = e->hnext = 0;
+}
+static void lru_unlink(int s) {
+    entry *e = &cache[s];
+    if (e->lprev) cache[e->lprev - 1].lnext = e->lnext;
+    else lru_head = e->lnext;
+    if (e->lnext) cache[e->lnext - 1].lprev = e->lprev;
+    else lru_tail = e->lprev;
+    e->lprev = e->lnext = 0;
+}
+static void lru_append(int s) {
+    entry *e = &cache[s];
+    e->lnext = 0;
+    e->lprev = lru_tail;
+    if (lru_tail) cache[lru_tail - 1].lnext = s + 1;
+    else lru_head = s + 1;
+    lru_tail = s + 1;
+}
+static entry *lookup(const char *path, uint64_t h) {
+    for (int b = buckets[h & (BUCKETS - 1)]; b; b = cache[b - 1].hnext) {
+        entry *e = &cache[b - 1];
+        if (e->hash == h && !strcmp(e->key, path)) return e;
+    }
+    return NULL;
+}
+static void drop(int s) {
+    entry *e = &cache[s];
     resident -= e->len;
+    hash_unlink(s);
+    lru_unlink(s);
     free(e->key);
     free(e->data);
     e->key = NULL;
-    hashes[idx] = 0;
     e->data = NULL;
     e->len = 0;
+    e->hash = 0;
+    e->freenext = free_head;
+    free_head = s + 1;
     evicted++;
 }
-static entry *lookup(const char *path) {
-    const uint64_t h = path_hash(path);
-    for (int i = 0; i < SLOTS; i++)
-        if (hashes[i] == h && cache[i].key && !strcmp(cache[i].key, path)) return &cache[i];
-    return NULL;
-}
-static entry *oldest(void) {
-    entry *e = NULL;
-    for (int i = 0; i < SLOTS; i++)
-        if (cache[i].key && (!e || cache[i].age < e->age)) e = cache + i;
-    return e;
+static int take_slot(void) { // a dropped slot, then a never-used one, then the oldest kept
+    if (free_head) {
+        const int s = free_head - 1;
+        free_head = cache[s].freenext;
+        cache[s].freenext = 0;
+        return s;
+    }
+    if (fresh_slots > 0) return --fresh_slots;
+    if (!lru_head) return -1;
+    const int s = lru_head - 1;
+    drop(s);        // (puts s on the free list, which was empty)
+    free_head = 0;  // taken straight back off it
+    return s;
 }
 static void trim(size_t budget) {
-    while (resident > budget) drop(oldest());
+    while (resident > budget && lru_head) drop(lru_head - 1);
 }
 void rbx_cache_forget(const char *path) {
     if (!wanted(path)) return;
     pthread_mutex_lock(&lock);
     generation++;
-    entry *e = lookup(path);
-    if (e) drop(e);
+    entry *e = lookup(path, path_hash(path));
+    if (e) drop((int)(e - cache));
     pthread_mutex_unlock(&lock);
 }
 int rbx_cache_stat(const char *path, struct stat *st) {
     if (!wanted(path)) return 0;
     pthread_mutex_lock(&lock);
-    entry *e = lookup(path);
+    entry *e = lookup(path, path_hash(path));
     int found = e && e->st.st_mode;
     if (found) *st = e->st;
     pthread_mutex_unlock(&lock);
@@ -113,7 +170,7 @@ int rbx_cache_fd(const char *path, uint64_t *ticket) {
     *ticket = 0;
     if (!wanted(path)) return -1;
     pthread_mutex_lock(&lock);
-    entry *e = lookup(path);
+    entry *e = lookup(path, path_hash(path));
     if (!e) {
         if (limit) *ticket = generation;
         misses++;
@@ -121,6 +178,8 @@ int rbx_cache_fd(const char *path, uint64_t *ticket) {
         return -1;
     }
     e->age = ++age;
+    lru_unlink((int)(e - cache)); // (a hit makes it the most recently used)
+    lru_append((int)(e - cache));
     size_t len = e->len;
     void *copy = malloc(len);
     if (copy) memcpy(copy, e->data, len);
@@ -133,18 +192,20 @@ int rbx_cache_fd(const char *path, uint64_t *ticket) {
 }
 static void insert(const char *path, void *data, size_t len, uint64_t ticket, const struct stat *st) {
     char *key = strdup(path);
+    const uint64_t h = key ? path_hash(key) : 0;
     pthread_mutex_lock(&lock);
-    if (key && limit >= len && ticket == generation && !lookup(path)) {
+    if (key && limit >= len && ticket == generation && !lookup(path, h)) {
         trim(limit - len);
-        entry *e = NULL;
-        for (int i = 0; i < SLOTS; i++) if (!cache[i].key) { e = cache+i; break; }
-        if (!e) { e = oldest(); drop(e); }
-        const int idx = (int)(e - cache);
-        *e = (entry){ .key = key, .data = data, .len = len, .age = ++age };
-        hashes[idx] = path_hash(key);
-        if (st) e->st = *st;
-        resident += len;
-        key = data = NULL;
+        const int s = take_slot();
+        if (s >= 0) {
+            entry *e = &cache[s];
+            *e = (entry){ .key = key, .hash = h, .data = data, .len = len, .age = ++age };
+            if (st) e->st = *st;
+            hash_link(s);
+            lru_append(s);
+            resident += len;
+            key = data = NULL;
+        }
     }
     pthread_mutex_unlock(&lock);
     free(key);
@@ -182,6 +243,9 @@ void rbx_cache_tick(void) {
     int64_t offset = 0;
     if (sceKernelAvailableDirectMemorySize(0, sceKernelGetDirectMemorySize(), 65536, &offset, &available)) return;
     size_t budget = available >= 4096*MB ? 1024*MB : available >= 3072*MB ? 384*MB : 0;
+#ifdef RBX_TEST
+    if (rbx_test_limit != (size_t)-1) budget = rbx_test_limit;
+#endif
     static unsigned ticks;
     pthread_mutex_lock(&lock);
     int report = limit != budget || ++ticks % 6 == 0;

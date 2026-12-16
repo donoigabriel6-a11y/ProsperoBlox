@@ -40,6 +40,9 @@ mkdir -p "$work/native"
 build test_rbx_native -DNATIVE_DIR="\"$work/native\"" -pthread "$repo/tests/test_rbx_native.c" "$repo/src/rbx_native.c"
 "$work/test_rbx_native"
 
+build test_rbx_cache -DRBX_TEST -pthread "$repo/tests/test_rbx_cache.c" "$repo/src/rbx_cache.c"
+"$work/test_rbx_cache"
+
 build test_store_guard -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION "$repo/tests/test_store_guard.c" "$repo/src/store_guard.c" "$repo/third_party/sqlite/sqlite3.c"
 "$work/test_store_guard" "$work/store"
 

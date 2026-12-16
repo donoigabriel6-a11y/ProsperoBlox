@@ -521,10 +521,8 @@ static void rbx_kb_game(unsigned usage, int down) {
     }
 }
 static void rbx_kb_release_all(void) {
-    for (unsigned u = 0; u < 256; u++) {
+    for (unsigned u = 0; u < 256; u++)
         if (rbx_kb_held[u]) rbx_kb_pad(u, 0);
-        if (rbx_kb_game_held[u] == 0) continue;
-    }
     if (rbx_kb_game_held[0x2c]) rbx_gp_button(96, 0);
     if (rbx_kb_game_held[0x29]) rbx_gp_button(108, 0);
     memset(rbx_kb_game_held, 0, sizeof(rbx_kb_game_held));

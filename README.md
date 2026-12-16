@@ -99,6 +99,26 @@ certificate, and keeps Vulkan's pipeline cache between starts.
 
 An app update replaces the app's folder: set `graphics` again after updating if you changed it.
 
+## Troubleshooting
+
+- **The log:** `/data/homebrew/PPSA90001/android.log` (or `python3 tools/live_log.py --host <console IP>`).
+  App, Roblox and FastFlag lines are all there; `debug_log=1` in the game's `settings.txt` adds the
+  game's own debug lines.
+- **App switches:** put one name per line in `/data/homebrew/PPSA90001/data/tools.txt`:
+  `NoRbxPerfFlags` (skip Roblox's own performance FastFlags), `NoRbxCache` (the in-memory asset
+  cache), `NoSkyBc1` (keep the sky as ETC1), `NoRbxHaptics` (controller haptics off), `ForceArm64`
+  (ARM64 library instead of native x86-64), `X86Native` (always prefer x86-64), `RbxSlowStartup`
+  (Roblox's stock 10 s startup throttle), `RbxFLog` (Roblox's own log categories).
+- **A heavy place drops frames at full quality:** lower `graphics=` in `app_settings.txt` to `1`
+  (balanced) or `3` (1280x720 low preset); see the table above.
+- **Updates replace the app's folder:** `app_settings.txt` and `tools.txt` there are reset, and a
+  game file kept in the app's own folder is gone. Keep Roblox's file in `/data/hydroid/games/`;
+  the account and caches in `/data/android-fast/games/` survive.
+- **Region availability:** Roblox decides which regions it serves from the connection's IP
+  address. ProsperoBlox reports the console's language and locale to Roblox, but it does not
+  change or bypass regional availability; a region Roblox does not serve needs a different
+  network route arranged outside the app.
+
 ## Porting a game
 
 Hydroid runs a game's own 64-bit ARM code on the PS5 (dynarmic) and answers the Android calls
