@@ -2633,15 +2633,15 @@ int main(void) {
             say(1, "Android: %s", g.name);
             droid_startup_begin();
             game_settings_load(g.dir);
-            // A heavy Roblox place on this GPU: the whole picture at 1280x720 (the present upscales
-            // it to the TV) is the one setting that scales every pixel the game draws; the game's
-            // UI is laid out for a 720p phone screen, so its fixed sizes come out larger.
-            // graphics=1 (balanced) or 2 keeps 1080p.
-            if (!strncmp(g.id, "com.roblox.", 11) && app_settings.graphics == 0 && droid_game_w >= 1920) {
+            // graphics=3 (performance) draws the whole picture at 1280x720 and lets the present
+            // upscale it to the TV; the game's UI is laid out for a 720p phone screen, so its
+            // fixed sizes come out larger. Full (0, the default), balanced (1) and Roblox's own
+            // (2) keep the TV's 1920x1080.
+            if (!strncmp(g.id, "com.roblox.", 11) && app_settings.graphics == 3 && droid_game_w >= 1920) {
                 droid_game_w = 1280;
                 droid_game_h = 720;
                 jni_set_screen(droid_game_w, droid_game_h);
-                say(0, "roblox: the game draws at 1280x720, upscaled to the TV (graphics=1: 1080p)");
+                say(0, "roblox: the game draws at 1280x720, upscaled to the TV (graphics=0: 1080p)");
             }
             { // tools.txt "X86Probe": Roblox's x86_64 library natively (x86_probe.c); with "run" it stops here
                 int x86_probe(void);

@@ -172,7 +172,7 @@ void app_settings_load(void) {
             if (sscanf(line, "text_large=%d", &v) == 1) app_settings.text_large = v != 0;
             if (sscanf(line, "stats=%d", &v) == 1) app_settings.stats = v < 0 ? 0 : v > 2 ? 2 : v;
             if (sscanf(line, "theme=%d", &v) == 1) app_settings.theme = v != 0;
-            if (sscanf(line, "graphics=%d", &v) == 1) app_settings.graphics = v < 0 ? 0 : v > 2 ? 2 : v;
+            if (sscanf(line, "graphics=%d", &v) == 1) app_settings.graphics = v < 0 ? 0 : v > 3 ? 3 : v;
         }
         fclose(f);
     }

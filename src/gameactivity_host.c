@@ -1915,19 +1915,19 @@ static char *rbx_client_settings(void) {
         // PS5 hardware profile: lift mobile-phone asset/mesh/texture/streaming throttles.
         static const struct { const char *k, *v; } perf_flags[] = {
             // Concurrent asset batching, HTTP connection pooling & fast workflow pickup
-            { "DFIntNumConcurrentBatchWorkflowsPerAssetProviderInstance", "8" },
-            { "DFIntNumConcurrentBatchRefreshWorkflowsPerAssetProviderInstance", "8" },
-            { "DFIntAssetProviderWorkflowExecutorSleepMicroSeconds", "10000" },
-            { "DFIntAssetProviderAssetCacheReadThreadCount", "4" },
-            { "DFIntAssetProviderAssetCacheReadFiberCount", "8" },
-            { "DFIntAssetProviderAssetCacheWriteThreadCount", "2" },
-            { "FIntHttpCurlMaxCachedHandlesPerHost", "24" },
-            { "DFIntHttpClientMaxInternalIndefiniteRequests", "16" },
+            { "DFIntNumConcurrentBatchWorkflowsPerAssetProviderInstance", "16" },
+            { "DFIntNumConcurrentBatchRefreshWorkflowsPerAssetProviderInstance", "16" },
+            { "DFIntAssetProviderWorkflowExecutorSleepMicroSeconds", "1000" },
+            { "DFIntAssetProviderAssetCacheReadThreadCount", "8" },
+            { "DFIntAssetProviderAssetCacheReadFiberCount", "16" },
+            { "DFIntAssetProviderAssetCacheWriteThreadCount", "4" },
+            { "FIntHttpCurlMaxCachedHandlesPerHost", "64" },
+            { "DFIntHttpClientMaxInternalIndefiniteRequests", "32" },
             { "DFIntHttpMaxRetries", "3" },
             // Texture & icon residency, retries, and upload budget (prevents white textures & mid-game resets)
-            { "DFIntRenderTextureMaxRetriesNonPreload", "3" },
+            { "DFIntRenderTextureMaxRetriesNonPreload", "5" },
             { "FIntRenderTextureProcessingBudgetMilliseconds", "64" },
-            { "FIntRenderTextureOrphanBudgetMB", "128" },
+            { "FIntRenderTextureOrphanBudgetMB", "256" },
             { "FStringRenderTextureBudgetByRam", "1024,32,2048,48,3072,72,4096,512,8192,1536,16384,2048" },
             // Model / mesh / terrain streaming distance & immediate LOD transition (reduces pop-in)
             { "DFIntSlimAssetFetchStreamingRadiusPercentage", "100" },
@@ -1935,10 +1935,10 @@ static char *rbx_client_settings(void) {
             { "DFIntFRMFinalDistanceMinStuds", "1000" },
             { "DFIntMinimumTerrainStreamingRadiusRegions", "8" },
             { "DFIntStreamingTerrainMinimumLowLodRadius", "300" },
-            { "DFIntStreamingLodWorkMaxPercent", "50" },
+            { "DFIntStreamingLodWorkMaxPercent", "100" },
             { "DFIntFRMConstantFrameTimeTargetMs", "16" },
-            { "FIntSmoothClusterTaskQueueMaxParallelTasks", "6" },
-            { "FIntOcclusionWorkerThreadCount", "4" },
+            { "FIntSmoothClusterTaskQueueMaxParallelTasks", "16" },
+            { "FIntOcclusionWorkerThreadCount", "8" },
             // Avoid RbxStorageCleanup hammering SQLite every 15s during gameplay
             { "DFIntRbxStoragePeriodicCleanupIntervalSec", "300" },
             { "FIntRbxStorageCleanupDelaySeconds", "300" },
@@ -1948,27 +1948,31 @@ static char *rbx_client_settings(void) {
             applied += rbx_json_set_flag(&json, perf_flags[i].k, perf_flags[i].v);
         droid_log("roblox: applied %d PS5 performance FastFlags", applied);
     }
-    // The look, on the TV: a phone-class GPU drawing 1080p needs Roblox's low quality to hold a
-    // heavy place's frame rate. app_settings.txt graphics=2 gives the game its own choices back.
-    if (json && app_settings.graphics < 2) {
-        const int perf = app_settings.graphics == 0;
-        rbx_json_set_flag(&json, "DFIntDebugFRMQualityLevelOverride", perf ? "1" : "5");
-        rbx_json_set_flag(&json, "FIntRomarkStartWithGraphicQualityLevel", perf ? "1" : "5");
-        // the picture's pixels: 1280x720 in performance (921 kilopixels, the present upscales
-        // the whole frame to the TV), 1920x1080 balanced
+    // The look, on the TV (app_settings.txt graphics=): 0 full (the default), 1 balanced,
+    // 2 Roblox's own choices, 3 performance. Full has no caps: 1080p, quality 10, full textures.
+    if (json && app_settings.graphics != 2) {
+        const int full = app_settings.graphics == 0;
+        const int perf = app_settings.graphics == 3;
+        rbx_json_set_flag(&json, "DFIntDebugFRMQualityLevelOverride", full ? "10" : perf ? "1" : "5");
+        rbx_json_set_flag(&json, "FIntRomarkStartWithGraphicQualityLevel", full ? "10" : perf ? "1" : "5");
+        // the picture's pixels: 1280x720 only in performance (921 kilopixels, the present
+        // upscales the whole frame to the TV); full and balanced draw 1920x1080
         rbx_json_set_flag(&json, "DFIntDebugDynamicRenderKiloPixels", perf ? "921" : "2073");
-        rbx_json_set_flag(&json, "FIntDebugForceMSAASamples", "1"); // one sample: no MSAA
+        if (!full) rbx_json_set_flag(&json, "FIntDebugForceMSAASamples", "1"); // one sample: no MSAA
         rbx_json_set_flag(&json, "DFFlagTextureQualityOverrideEnabled", "True");
-        rbx_json_set_flag(&json, "DFIntTextureQualityOverride", perf ? "0" : "1");
-        rbx_json_set_flag(&json, "FIntFRMMaxGrassDistance", perf ? "0" : "300");
-        rbx_json_set_flag(&json, "FIntFRMMinGrassDistance", perf ? "0" : "100");
+        rbx_json_set_flag(&json, "DFIntTextureQualityOverride", full ? "3" : perf ? "0" : "1");
+        if (!full) { // full keeps Roblox's own grass distances
+            rbx_json_set_flag(&json, "FIntFRMMaxGrassDistance", perf ? "0" : "300");
+            rbx_json_set_flag(&json, "FIntFRMMinGrassDistance", perf ? "0" : "100");
+        }
         if (perf) { // no post effects, shadows or the future lighting: the voxel one is a phone's
             rbx_json_set_flag(&json, "FFlagDisablePostFx", "True");
             rbx_json_set_flag(&json, "DFFlagDebugRenderForceTechnologyVoxel", "True");
             rbx_json_set_flag(&json, "FIntRenderShadowIntensity", "0");
         }
-        droid_log("roblox: client settings: graphics %s", perf ? "performance (low quality, 720p, no MSAA, no shadows)"
-                                                               : "balanced (quality 5, no MSAA)");
+        droid_log("roblox: client settings: graphics %s", full ? "full (quality 10, full textures, 1080p)"
+                                                                : perf ? "performance (low quality, 720p, no MSAA, no shadows)"
+                                                                       : "balanced (quality 5, no MSAA, 1080p)");
     }
     // tools.txt "RbxFLog": Roblox's own log categories on (FLog levels are fast flags: put them in the settings it gets)
     if (json && droid_tool("RbxFLog")) {

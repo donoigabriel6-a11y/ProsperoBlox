@@ -63,18 +63,20 @@ game's first frame is drawn. A frame rate counter is drawn at the top right all 
 
 ## Performance
 
-The app is set up for heavy places on the PS5's GPU:
+Roblox draws at the TV's **1920x1080** with its full quality and full texture quality by default;
+there is no lowered render resolution, texture quality or effect limit. Asset and texture loading
+runs without the phone-class throttles: more concurrent asset workflows, HTTP connection pooling,
+faster workflow pickup, and the full LOD streaming budget.
 
-- Roblox draws at **1280x720** and the app upscales the picture to the TV, with the
-  phone-class low quality preset: no MSAA, shadows, grass or post effects, voxel lighting,
-  and the lowest texture quality.
 - RADV is told the GPU has **4 GB of VRAM** instead of the 64 MB a phone driver reports, so
   Roblox keeps its textures instead of evicting them all the time.
 - Roblox's Vulkan renderer makes hundreds of thousands of calls a second into the engine;
   each one now copies only the arguments the call uses, and they are not timed unless a
   profiler asks.
+- If a place is too heavy at full quality, `graphics=1` (balanced) or `graphics=3` (the
+  1280x720 low preset) in `app_settings.txt` trades some of the picture for frame rate.
 
-**Native x86-64 (new):** Roblox's own x86-64 library runs directly on the PS5's processor instead
+**Native x86-64:** Roblox's own x86-64 library runs directly on the PS5's processor instead
 of the ARM64 library under translation. The app downloads it once for the installed Roblox version
 (about 55 MB), verifies Roblox's signature and keeps it in `/data/hydroid/native/`. If it cannot be
 downloaded, or two native starts in a row fail, the app uses the ARM64 path for five starts and
@@ -90,9 +92,10 @@ certificate, and keeps Vulkan's pipeline cache between starts.
 
 | `graphics=` | What you get |
 |---|---|
-| `0` | performance (the default): 1280x720, the low preset |
+| `0` | full (the default): 1920x1080, quality 10, full texture quality, Roblox's own effects |
 | `1` | balanced: 1920x1080, quality 5, no MSAA |
 | `2` | Roblox's own graphics choices, at 1920x1080 |
+| `3` | performance: 1280x720, the low preset |
 
 An app update replaces the app's folder: set `graphics` again after updating if you changed it.
 
