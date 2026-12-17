@@ -341,6 +341,10 @@ static int rbx_diag_post_leave_btns, rbx_diag_post_leave_touches;
 static void rbx_input_diag(const char *tag);
 static void *rbx_in_cls, *rbx_gl_cls;
 static float rbx_mx = -1, rbx_my = -1;
+static int rbx_pointer_seen; // a pointer event has reached the engine at least once
+static float rbx_pointer_x, rbx_pointer_y; // the last position handed to nativePassMouseMove
+static int rbx_keys_held; // non-modifier keys currently down
+static int rbx_key_seen;  // a physical key event has reached the host
 static void rbx_call(uint64_t fn, const uint64_t *x, int nx, const float *f, int nf) {
     int ok = 0;
     arm_call_full(fn, x, nx, f, nf, NULL, 0, &ok);
@@ -367,12 +371,15 @@ static void rbx_mouse_move(float x, float y, float dx, float dy) {
     const uint64_t xr[2] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls };
     const float fr[4] = { x, y, dx, dy };
     rbx_call(rbx_in_mmove_fn, xr, 2, fr, 4);
+    rbx_pointer_seen = 1;
+    rbx_pointer_x = x, rbx_pointer_y = y;
     static int told;
     if (told++ < 6) droid_log("roblox: nativePassMouseMove(%.0f, %.0f, %.0f, %.0f)", x, y, dx, dy);
 }
-// ---- the console's own keyboard and mouse (ps5_input.c): Roblox's NativeInputInterface /
-// NativeGLInterface take them as Android's do - a key's HID usage becomes a KeyEvent keycode,
-// a mouse's counts become its x, y and deltas. The pad keeps its own path.
+// ---- the console's own keyboard and mouse (ps5_input.c): Roblox's NativeGLInterface /
+// NativeInputInterface take them natively - a key's HID usage becomes a Linux evdev key code
+// with Android's modifier mask, a mouse's counts become its x, y and deltas. The pad keeps its
+// own path.
 extern float droid_cursor_x, droid_cursor_y; // unity_host.c
 static int64_t now_ms_i(void);
 static int64_t cursor_used_ms;
@@ -383,211 +390,179 @@ static int rbx_gp_up;                  // the pad is connected to Roblox (below)
 static int rbx_gp_mode;                // 1: the pad is a gamepad for Roblox, 0: the cursor / touchpad as touchscreen
 static droid_input_event rbx_last_motion; // the pad's last stick / trigger state
 static volatile int rbx_kb_busy;       // the text box's console keyboard is open
+static volatile int rbx_text_edit;     // the host's physical-keyboard editor owns the text box
+static unsigned rbx_text_gen = 1;      // bumped for each text box, so old keys do not repeat into a new one
+static unsigned rbx_key_text[256];     // nonzero: this key's down went to a text box, not the engine
+static int rbx_text_key(int evdev, int repeat); // (below: the physical keyboard in a text box)
 static void rbx_gp_button(int key, int down);
 static void rbx_gp_axis(int idx, int axis, float x, float y, float z);
 static void rbx_gp_motion(const droid_input_event *e);
 static void rbx_gp_switch(int to_gamepad);
 
-static int rbx_android_key(unsigned u) {
-    if (u >= 0x04 && u <= 0x1d) return 29 + (int)(u - 0x04); // A..Z: KEYCODE_A (29)
-    if (u >= 0x1e && u <= 0x26) return 8 + (int)(u - 0x1e);  // 1..9: KEYCODE_1 (8)
-    if (u >= 0x3a && u <= 0x45) return 131 + (int)(u - 0x3a); // F1..F12
-    if (u >= 0x59 && u <= 0x61) return 145 + (int)(u - 0x59); // keypad 1..9
-    if (u >= 0x68 && u <= 0x73) return 183 + (int)(u - 0x68); // F13..F24
-    if (u >= 0xe0 && u <= 0xe7) { // the modifiers: left/right ctrl, shift, alt, meta
-        static const int mods[8] = { 113, 59, 57, 117, 114, 60, 58, 118 };
+// HID keyboard usage (ps5_input.c's HID usages) -> Linux evdev key code, which is the
+// vocabulary Roblox's NativeGLInterface.nativePassKeyEvent takes on Android. The engine's
+// evdev -> KeyCode table is the one OdobGames' upstream fork inverted (commit 693c372).
+static int rbx_hid_to_evdev(unsigned u) {
+    static const uint8_t letters[26] = {
+        30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50,
+        49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44
+    };
+    if (u >= 0x04 && u <= 0x1d) return letters[u - 0x04]; // A..Z
+    if (u >= 0x1e && u <= 0x27) return (int)(u - 0x1c);   // 1..9, 0 -> KEY_1..KEY_0 (2..11)
+    if (u >= 0x3a && u <= 0x43) return (int)(u + 1);      // F1..F10 -> 59..68
+    if (u == 0x44) return 87;                             // F11
+    if (u == 0x45) return 88;                             // F12
+    if (u >= 0x68 && u <= 0x73) return (int)(u - 0x68 + 183); // F13..F24
+    if (u >= 0xe0 && u <= 0xe7) { // left/right ctrl, shift, alt, meta
+        static const uint8_t mods[8] = { 29, 42, 56, 125, 97, 54, 100, 126 };
         return mods[u - 0xe0];
     }
     switch (u) {
-    case 0x27: return 7;   // 0
-    case 0x28: return 66;  // Enter
-    case 0x29: return 111; // Escape
-    case 0x2a: return 67;  // Backspace
-    case 0x2b: return 61;  // Tab
-    case 0x2c: return 62;  // Space
-    case 0x2d: return 69;  // -
-    case 0x2e: return 70;  // =
-    case 0x2f: return 71;  // [
-    case 0x30: return 72;  // ]
-    case 0x31: return 73;  // backslash
-    case 0x32: return 18;  // # (UK keyboards)
-    case 0x33: return 74;  // ;
-    case 0x34: return 75;  // '
-    case 0x35: return 68;  // `
-    case 0x36: return 55;  // ,
-    case 0x37: return 56;  // .
-    case 0x38: return 76;  // /
-    case 0x39: return 115; // Caps Lock
-    case 0x46: return 120; // Print Screen
-    case 0x47: return 116; // Scroll Lock
-    case 0x48: return 121; // Pause
-    case 0x49: return 124; // Insert
-    case 0x4a: return 122; // Home
-    case 0x4b: return 92;  // Page Up
-    case 0x4c: return 112; // Delete
-    case 0x4d: return 123; // End
-    case 0x4e: return 93;  // Page Down
-    case 0x4f: return 22;  // Right
-    case 0x50: return 21;  // Left
-    case 0x51: return 20;  // Down
-    case 0x52: return 19;  // Up
-    case 0x53: return 143; // Num Lock
-    case 0x54: return 154; // keypad /
-    case 0x55: return 155; // keypad *
-    case 0x56: return 156; // keypad -
-    case 0x57: return 157; // keypad +
-    case 0x58: return 160; // keypad Enter
-    case 0x62: return 144; // keypad 0
-    case 0x63: return 158; // keypad .
-    case 0x64: return 73;  // the other backslash
-    case 0x65: return 82;  // Menu
-    case 0x66: return 26;  // Power
-    case 0x67: return 161; // keypad =
-    case 0x74: return 0;   // Execute: no Android key
-    case 0x76: return 82;  // Menu
-    case 0x7f: return 164; // Mute
-    case 0x80: return 24;  // Volume Up
-    case 0x81: return 25;  // Volume Down
-    case 0x82: return 115; // Caps Lock (locking)
-    case 0x83: return 143; // Num Lock (locking)
-    case 0x84: return 116; // Scroll Lock (locking)
-    case 0x85: return 159; // keypad ,
+    case 0x28: return 28;  // Enter
+    case 0x29: return 1;   // Escape
+    case 0x2a: return 14;  // Backspace
+    case 0x2b: return 15;  // Tab
+    case 0x2c: return 57;  // Space
+    case 0x2d: return 12;  // -
+    case 0x2e: return 13;  // =
+    case 0x2f: return 26;  // [
+    case 0x30: return 27;  // ]
+    case 0x31: return 43;  // backslash
+    case 0x32: return 43;  // the other backslash / # (UK keyboards)
+    case 0x33: return 39;  // ;
+    case 0x34: return 40;  // '
+    case 0x35: return 41;  // `
+    case 0x36: return 51;  // ,
+    case 0x37: return 52;  // .
+    case 0x38: return 53;  // /
+    case 0x39: return 58;  // Caps Lock
+    case 0x46: return 99;  // Print Screen
+    case 0x47: return 70;  // Scroll Lock
+    case 0x48: return 119; // Pause
+    case 0x49: return 110; // Insert
+    case 0x4a: return 102; // Home
+    case 0x4b: return 104; // Page Up
+    case 0x4c: return 111; // Delete
+    case 0x4d: return 107; // End
+    case 0x4e: return 109; // Page Down
+    case 0x4f: return 106; // Right
+    case 0x50: return 105; // Left
+    case 0x51: return 108; // Down
+    case 0x52: return 103; // Up
+    case 0x53: return 69;  // Num Lock
+    case 0x54: return 98;  // keypad /
+    case 0x55: return 55;  // keypad *
+    case 0x56: return 74;  // keypad -
+    case 0x57: return 78;  // keypad +
+    case 0x58: return 96;  // keypad Enter
+    case 0x59: return 79;  // keypad 1
+    case 0x5a: return 80;  // keypad 2
+    case 0x5b: return 81;  // keypad 3
+    case 0x5c: return 75;  // keypad 4
+    case 0x5d: return 76;  // keypad 5
+    case 0x5e: return 77;  // keypad 6
+    case 0x5f: return 71;  // keypad 7
+    case 0x60: return 72;  // keypad 8
+    case 0x61: return 73;  // keypad 9
+    case 0x62: return 82;  // keypad 0
+    case 0x63: return 83;  // keypad .
+    case 0x64: return 86;  // the other backslash (102ND)
+    case 0x65: case 0x76: return 127; // Menu / Compose
+    case 0x66: return 116; // Power
+    case 0x67: return 117; // keypad =
+    case 0x7f: return 113; // Mute
+    case 0x80: return 115; // Volume Up
+    case 0x81: return 114; // Volume Down
+    case 0x82: return 58;  // Caps Lock (locking)
+    case 0x83: return 69;  // Num Lock (locking)
+    case 0x84: return 70;  // Scroll Lock (locking)
+    case 0x85: return 121; // keypad ,
     default: return 0;
     }
 }
-
-// nativePassKeyEvent(boolean down, int scanCode, int keyCode, boolean repeat): the engine's own
-// keyboard. Every key goes there (text boxes, chat, a game's shortcuts).
-static void rbx_native_key(int down, int keycode, int repeat) {
+// Android KeyEvent.META_* bits, as NativeGLInterface.nativePassKeyEvent expects them.
+static uint8_t rbx_mod_held; // HID 0xe0..0xe7 still down (left / right stay separate)
+static int rbx_caps;
+static int rbx_key_meta(void) {
+    const int shift = (rbx_mod_held & ((1u << 1) | (1u << 5))) != 0;
+    const int alt = (rbx_mod_held & ((1u << 2) | (1u << 6))) != 0;
+    const int ctrl = (rbx_mod_held & ((1u << 0) | (1u << 4))) != 0;
+    const int meta = (rbx_mod_held & ((1u << 3) | (1u << 7))) != 0;
+    return (shift ? 0x01 : 0) | (alt ? 0x02 : 0) | (ctrl ? 0x1000 : 0) |
+           (meta ? 0x10000 : 0) | (rbx_caps ? 0x100000 : 0);
+}
+static void rbx_key_modifiers(unsigned usage, int down) {
+    if (usage >= 0xe0 && usage <= 0xe7) {
+        if (down) rbx_mod_held |= (uint8_t)(1u << (usage - 0xe0));
+        else rbx_mod_held &= (uint8_t)~(1u << (usage - 0xe0));
+    } else if (usage == 0x39 || usage == 0x82) { // Caps Lock (normal / locking)
+        if (down) rbx_caps ^= 1;
+    }
+}
+// nativePassKeyEvent(boolean down, int keyCode (evdev), int modifiers, boolean isRepeat):
+// the engine's own keyboard. Every key goes there; the engine has the movement bindings.
+static void rbx_native_key(int down, int evdev, int modifiers, int repeat) {
     if (!rbx_in_key_fn) return;
-    const uint64_t xr[6] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_key_cls, (uint64_t)(down != 0), 0,
-                             (uint64_t)keycode, (uint64_t)(repeat != 0) };
+    const uint64_t xr[6] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_key_cls, (uint64_t)(down != 0),
+                             (uint64_t)evdev, (uint64_t)modifiers, (uint64_t)(repeat != 0) };
     rbx_call(rbx_in_key_fn, xr, 6, NULL, 0);
-}
-// Roblox's Android client has no key bindings for walking or for Home's selection, so keys also
-// drive the pad (its stick and D-pad are the only controls those screens listen to).
-static int rbx_kb_held[256], rbx_kb_hat_x, rbx_kb_hat_y;
-static void rbx_kb_pad_send_hat(void) {
-    if (!rbx_gp_up) return;
-    rbx_gp_axis(6, 15, 0, 0, (float)rbx_kb_hat_x);
-    rbx_gp_axis(7, 16, 0, 0, (float)rbx_kb_hat_y);
-}
-static void rbx_kb_pad(unsigned usage, int down) {
-    if (usage < 256) {
-        if (rbx_kb_held[usage] == down) return;
-        rbx_kb_held[usage] = down;
-    }
-    switch (usage) {
-    case 0x4f: case 0x50: case 0x51: case 0x52: // the arrows: Home's selection (and a game's menus)
-        rbx_kb_hat_x = (rbx_kb_held[0x4f] ? 1 : 0) - (rbx_kb_held[0x50] ? 1 : 0);
-        rbx_kb_hat_y = (rbx_kb_held[0x52] ? 1 : 0) - (rbx_kb_held[0x51] ? 1 : 0);
-        rbx_kb_pad_send_hat();
-        break;
-    case 0x28: case 0x58: rbx_gp_button(96, down); break; // Enter / keypad Enter: Cross
-    case 0x29: rbx_gp_button(97, down); break;            // Escape: Circle (Back)
-    default: break;
-    }
-}
-static int rbx_kb_move_x, rbx_kb_move_y;
-static float rbx_pad_stick_x, rbx_pad_stick_y; // the pad's own stick, before the keys take it
-static uint8_t rbx_kb_game_held[256];
-static void rbx_kb_stick_send(void) {
-    if (!rbx_gp_up) return;
-    if (!rbx_kb_move_x && !rbx_kb_move_y) { // the keys let go: the pad's own stick, as it was
-        rbx_gp_axis(0, 0, rbx_pad_stick_x, rbx_pad_stick_y, 0);
-        rbx_gp_axis(1, 1, rbx_pad_stick_x, rbx_pad_stick_y, 0);
-        return;
-    }
-    rbx_gp_axis(0, 0, (float)rbx_kb_move_x, (float)rbx_kb_move_y, 0);
-    rbx_gp_axis(1, 1, (float)rbx_kb_move_x, (float)rbx_kb_move_y, 0);
-}
-static void rbx_kb_game(unsigned usage, int down) {
-    if (usage < 256) {
-        if (rbx_kb_game_held[usage] == down) return;
-        rbx_kb_game_held[usage] = (uint8_t)down;
-    }
-    switch (usage) {
-    case 0x1a: case 0x52: case 0x16: case 0x51: // W / Up, S / Down
-    case 0x04: case 0x50: case 0x07: case 0x4f: // A / Left, D / Right
-        rbx_kb_move_x = (rbx_kb_game_held[0x07] || rbx_kb_game_held[0x4f]) -
-                        (rbx_kb_game_held[0x04] || rbx_kb_game_held[0x50]);
-        rbx_kb_move_y = (rbx_kb_game_held[0x1a] || rbx_kb_game_held[0x52]) -
-                        (rbx_kb_game_held[0x16] || rbx_kb_game_held[0x51]);
-        rbx_kb_stick_send();
-        return;
-    case 0x2c: rbx_gp_button(96, down); return;  // Space: Cross (jump)
-    case 0x29: rbx_gp_button(108, down); return; // Escape: Start (the Roblox menu)
-    default: return;
-    }
-}
-static void rbx_kb_release_all(void) {
-    for (unsigned u = 0; u < 256; u++)
-        if (rbx_kb_held[u]) rbx_kb_pad(u, 0);
-    if (rbx_kb_game_held[0x2c]) rbx_gp_button(96, 0);
-    if (rbx_kb_game_held[0x29]) rbx_gp_button(108, 0);
-    memset(rbx_kb_game_held, 0, sizeof(rbx_kb_game_held));
-    rbx_kb_hat_x = rbx_kb_hat_y = 0;
-    rbx_kb_move_x = rbx_kb_move_y = 0;
-    if (rbx_gp_up) rbx_kb_pad_send_hat(), rbx_kb_stick_send();
 }
 static struct { uint8_t down; int64_t next_ms; } rbx_key_state[256];
 static void rbx_key_tick(void) {
     const int64_t t = now_ms_i();
     for (unsigned usage = 4; usage < 0xe8; usage++) {
         if (!rbx_key_state[usage].down || !rbx_key_state[usage].next_ms || t < rbx_key_state[usage].next_ms) continue;
-        if (usage == 0x29 && __atomic_load_n(&rbx_in_exp, __ATOMIC_ACQUIRE)) continue; // Escape is Start in a game
-        const int keycode = rbx_android_key(usage);
-        if (!keycode) continue;
+        const int evdev = rbx_hid_to_evdev(usage);
+        if (!evdev) continue;
         rbx_key_state[usage].next_ms = t + 40;
-        rbx_native_key(1, keycode, 1);
+        if (rbx_key_text[usage]) { // never send a repeat for a key whose down the engine did not get
+            if (rbx_key_text[usage] == rbx_text_gen && rbx_text_edit) rbx_text_key(evdev, 1);
+            continue;
+        }
+        rbx_native_key(1, evdev, rbx_key_meta(), 1);
     }
 }
 static void rbx_phys_key(unsigned usage, int down) {
-    const int keycode = rbx_android_key(usage);
-    if (!keycode) return;
-    const int in_game = __atomic_load_n(&rbx_in_exp, __ATOMIC_ACQUIRE);
+    const int evdev = rbx_hid_to_evdev(usage);
+    if (!evdev) return;
+    rbx_key_seen = 1;
+    const int modifier = usage >= 0xe0 && usage <= 0xe7;
     if (down) {
-        // In a game, a movement key takes the pad out of cursor mode: no pad is connected while
-        // it is the cursor, and the movement is the pad's stick (below).
-        if (in_game && !rbx_gp_mode && !rbx_kb_busy &&
-            (usage == 0x1a || usage == 0x16 || usage == 0x04 || usage == 0x07 || usage == 0x52 ||
-             usage == 0x51 || usage == 0x50 || usage == 0x4f || usage == 0x2c))
-            rbx_gp_switch(1);
-        // In a game Escape is Start (Roblox's own menu): a key Escape would toggle it a second
-        // time, so the engine does not get this one (a text box still does).
-        if (in_game && !rbx_kb_busy && usage == 0x29) {
-            rbx_kb_game(usage, 1);
+        if (rbx_key_state[usage].down) return;
+        rbx_key_modifiers(usage, 1);
+        // A text box edited by the host's physical-keyboard editor is the text's: its keys do
+        // not also reach the game (W would walk while typing). Modifiers still go through so
+        // Shift / Caps Lock make the right character and Ctrl / Alt stay app shortcuts.
+        if (rbx_text_edit && !modifier && rbx_text_key(evdev, 0)) {
+            rbx_key_text[usage] = rbx_text_gen;
             rbx_key_state[usage].down = 1;
-            rbx_key_state[usage].next_ms = 0;
+            rbx_key_state[usage].next_ms = modifier ? 0 : now_ms_i() + 500;
             return;
         }
-        rbx_native_key(1, keycode, 0);
+        rbx_native_key(1, evdev, rbx_key_meta(), 0);
         rbx_key_state[usage].down = 1;
-        rbx_key_state[usage].next_ms = usage >= 0xe0 && usage <= 0xe7 ? 0 : now_ms_i() + 500;
-        if (!rbx_kb_busy) {
-            if (in_game) rbx_kb_game(usage, 1);
-            else rbx_kb_pad(usage, 1);
-        }
+        // Android's framework repeats a held key (500 ms, then every 40 ms).
+        rbx_key_state[usage].next_ms = modifier ? 0 : now_ms_i() + 500;
+        if (!modifier) rbx_keys_held++;
     } else if (rbx_key_state[usage].down) {
         rbx_key_state[usage].down = 0;
         rbx_key_state[usage].next_ms = 0;
-        if (!(in_game && !rbx_kb_busy && usage == 0x29)) {
-            rbx_native_key(0, keycode, 0);
-            if (!rbx_kb_busy) {
-                if (in_game) rbx_kb_game(usage, 0);
-                else rbx_kb_pad(usage, 0);
-            }
-        }
+        if (!modifier && rbx_keys_held > 0) rbx_keys_held--;
+        rbx_key_modifiers(usage, 0);
+        const unsigned to_box = rbx_key_text[usage]; // this key's down never reached the engine
+        rbx_key_text[usage] = 0;
+        if (!to_box) rbx_native_key(0, evdev, rbx_key_meta(), 0);
+    } else {
+        rbx_key_modifiers(usage, 0); // a key held before the app started still clears its modifier
     }
 }
 // the mouse: its counts move a pointer of ours over the game's screen; the engine gets both
 // the absolute point and the delta, as the app's Java does. While the engine has the mouse
-// captured (FPS camera / Shift Lock) or the right button is held to turn the camera, the pointer
-// stays at the centre and the engine gets the raw deltas, as OdobGames' upstream mouse capture
-// does (roblox-ps5 commit 693c372, Issue #6), and the cursor is hidden.
+// captured (FPS camera / Shift Lock) the pointer stays at the centre and the engine gets the
+// raw deltas, and the host's pointer is hidden.
 static float rbx_phys_x = -1, rbx_phys_y = -1;
-static int rbx_mouse_lock, rbx_right_down;
-static int rbx_mouse_captured(void) { return rbx_mouse_lock || rbx_right_down; }
+static int rbx_mouse_lock;
+static int rbx_mouse_captured(void) { return rbx_mouse_lock; }
 static int rbx_is_mouse_locked(void) {
     if (!rbx_in_mlock_fn) return 0;
     int ok = 0;
@@ -596,6 +571,7 @@ static int rbx_is_mouse_locked(void) {
 }
 static void rbx_phys_mouse_move(int dx, int dy) {
     if (rbx_phys_x < 0) rbx_phys_x = SCREEN_W / 2, rbx_phys_y = SCREEN_H / 2;
+    rbx_mouse_lock = rbx_is_mouse_locked();
     if (rbx_mouse_captured()) {
         rbx_mouse_move(SCREEN_W * 0.5f, SCREEN_H * 0.5f, (float)dx, (float)dy);
         cursor_used_ms = now_ms_i();
@@ -614,18 +590,17 @@ static void rbx_phys_mouse_move(int dx, int dy) {
 }
 static void rbx_phys_mouse_button(int button, int down) {
     if (rbx_phys_x < 0) rbx_phys_x = SCREEN_W / 2, rbx_phys_y = SCREEN_H / 2;
-    const int was_captured = rbx_mouse_captured();
-    if (button == 2) rbx_right_down = down; // right button held: the camera turns
     if (!rbx_in_mbtn_fn) return;
-    // the engine's button index: 0 left, 1 right, 2 middle, 3 back, 4 forward (ps5_input's bits)
+    // the engine's button index: 0 left, 1 right, 2 middle. Android has well-defined back /
+    // forward bits, but nativePassMouseButton's ordinals past middle are not established, so
+    // side buttons are left out rather than acting as a wrong click.
     int index = -1;
     if (button == 1) index = 0;
     else if (button == 2) index = 1;
     else if (button == 4) index = 2;
-    else if (button == 8) index = 3;
-    else if (button == 16) index = 4;
     if (index < 0) return;
-    const int captured = was_captured || rbx_mouse_captured();
+    rbx_mouse_lock = rbx_is_mouse_locked();
+    const int captured = rbx_mouse_captured();
     const uint64_t xr[4] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls, (uint64_t)(down != 0),
                              (uint64_t)index };
     const float fr[2] = { captured ? SCREEN_W * 0.5f : rbx_phys_x, captured ? SCREEN_H * 0.5f : rbx_phys_y };
@@ -634,11 +609,41 @@ static void rbx_phys_mouse_button(int button, int down) {
 static void rbx_phys_mouse_wheel(int delta) {
     if (rbx_phys_x < 0) rbx_phys_x = SCREEN_W / 2, rbx_phys_y = SCREEN_H / 2;
     if (!rbx_in_wheel_fn) return;
+    rbx_mouse_lock = rbx_is_mouse_locked();
     const int captured = rbx_mouse_captured();
     const float fr[3] = { captured ? SCREEN_W * 0.5f : rbx_phys_x, captured ? SCREEN_H * 0.5f : rbx_phys_y,
                           (float)delta };
     const uint64_t xr[2] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls };
     rbx_call(rbx_in_wheel_fn, xr, 2, fr, 3);
+}
+// After a join the engine chooses mobile controls if the new DataModel has not seen a pointer
+// yet, which leaves W A S D / Space / arrows dead until a respawn. Hand it a zero-delta hover
+// at the last pointer position four times a second for eight seconds after each join
+// (experience start and game loaded), as Cordial's NewGameSeed does. While any key is held a
+// zero-delta hover also runs at 60 Hz so the engine's idle throttle does not drop a held key.
+static volatile unsigned rbx_seed_bumps;
+static unsigned rbx_seed_seen;
+static int64_t rbx_seed_since, rbx_seed_next, rbx_keepalive_next;
+static void rbx_seed_bump(void) { __atomic_add_fetch(&rbx_seed_bumps, 1, __ATOMIC_RELEASE); }
+static void rbx_seed_tick(void) {
+    const unsigned bumps = __atomic_load_n(&rbx_seed_bumps, __ATOMIC_ACQUIRE);
+    const int64_t t = now_ms_i();
+    if (bumps != rbx_seed_seen) {
+        rbx_seed_seen = bumps;
+        rbx_seed_since = t;
+        rbx_seed_next = t;
+    }
+    if (!rbx_pointer_seen && !rbx_key_seen && ps5_input_keyboard_count() <= 0) return;
+    const float sx = rbx_pointer_seen ? rbx_pointer_x : SCREEN_W * 0.5f;
+    const float sy = rbx_pointer_seen ? rbx_pointer_y : SCREEN_H * 0.5f;
+    if (rbx_seed_since && t - rbx_seed_since < 8000 + 250 && t >= rbx_seed_next) {
+        rbx_seed_next = t + 250;
+        rbx_mouse_move(sx, sy, 0.0f, 0.0f);
+    }
+    if (rbx_keys_held > 0 && t >= rbx_keepalive_next) {
+        rbx_keepalive_next = t + 16;
+        rbx_mouse_move(sx, sy, 0.0f, 0.0f);
+    }
 }
 static void rbx_phys_poll(void) {
     static const ps5_input_handlers handlers = { rbx_phys_key, rbx_phys_mouse_move, rbx_phys_mouse_button,
@@ -646,6 +651,7 @@ static void rbx_phys_poll(void) {
     rbx_mouse_lock = rbx_is_mouse_locked();
     ps5_input_poll(&handlers);
     rbx_key_tick();
+    rbx_seed_tick();
     // a keyboard plugged in after the start (or removed): Roblox's input device list follows it
     static int kb_told = -1;
     const int kb_present = ps5_input_keyboard_count() > 0;
@@ -1203,7 +1209,6 @@ static void rbx_gp_motion(const droid_input_event *e) {
     const float a0 = e->axes[0], a1 = e->axes[1], a2 = e->axes[11], a3 = e->axes[14];
     const float lt = e->axes[17] > e->axes[23] ? e->axes[17] : e->axes[23];
     const float rt = e->axes[18] > e->axes[22] ? e->axes[18] : e->axes[22];
-    if (!rbx_kb_move_x && !rbx_kb_move_y) rbx_pad_stick_x = a0, rbx_pad_stick_y = -a1;
     rbx_gp_axis(0, 0, a0, -a1, 0);
     rbx_gp_axis(1, 1, a0, -a1, 0);
     rbx_gp_axis(2, 11, a2, -a3, 0);
@@ -2041,6 +2046,7 @@ static char *rbx_client_settings(void) {
 // ---- Roblox's text boxes: the console's keyboard (ps5_keyboard.c) instead of Android's IME. The text is never logged
 // (a password): only its length.
 int droid_keyboard_ask(const char *title, const char *initial, int max_chars, char *out, size_t out_room);
+int droid_keyboard_available(void);
 typedef struct { int64_t handle; char initial[512]; } rbx_kb_job;
 static volatile int rbx_kb_ready, rbx_kb_stale, rbx_kb_k;
 static int64_t rbx_kb_handle;
@@ -2048,8 +2054,6 @@ static volatile long long rbx_kb_cur, rbx_kb_pend;
 static char rbx_kb_text[512], rbx_kb_pend_init[512];
 static void *rbx_kb_run(void *arg) {
     rbx_kb_job *j = arg;
-    typedef void (*pass_fn)(void *, void *, int64_t, void *, int32_t, int32_t);
-    typedef void (*one_fn)(void *, void *, int64_t);
     usleep(150000); // (the game has finished its show call)
     char typed[512];
     int k;
@@ -2072,8 +2076,208 @@ static void *rbx_kb_run(void *arg) {
     return NULL;
 }
 void rbx_keyboard_open(long long handle, const char *initial);
+static void rbx_kb_open_pending(void);
+// ---- a text box edited by the physical keyboard ----------------------------------------------
+// The console's IME dialog is a pad-driven on-screen keyboard; a real keyboard attached to the
+// console types straight into Roblox's text box instead. The host keeps the box and edits its
+// text, and every change goes to the engine through the same natives RbxKeyboard's EditText
+// uses: syncTextboxTextAndCursorPosition2, nativePassText (isFinal 0),
+// nativeReturnPressedFromOnScreenKeyboard (Enter) and nativePassText (isFinal 1).
+static char rbx_text_buf[512];
+static int rbx_text_caret, rbx_text_dirty, rbx_text_enter, rbx_text_esc;
+static int64_t rbx_text_handle;
+
+static int rbx_text_len(void) { return (int)strlen(rbx_text_buf); }
+static int rbx_utf8_prev(int at) {
+    if (at <= 0) return 0;
+    at--;
+    while (at > 0 && ((unsigned char)rbx_text_buf[at] & 0xc0) == 0x80) at--;
+    return at;
+}
+static int rbx_utf8_next(int at) {
+    const int n = rbx_text_len();
+    if (at >= n) return n;
+    at++;
+    while (at < n && ((unsigned char)rbx_text_buf[at] & 0xc0) == 0x80) at++;
+    return at;
+}
+static void rbx_text_insert(int cp) {
+    char enc[4];
+    int n;
+    if (cp < 0x80) enc[0] = (char)cp, n = 1;
+    else if (cp < 0x800) enc[0] = (char)(0xc0 | (cp >> 6)), enc[1] = (char)(0x80 | (cp & 0x3f)), n = 2;
+    else if (cp < 0x10000)
+        enc[0] = (char)(0xe0 | (cp >> 12)), enc[1] = (char)(0x80 | ((cp >> 6) & 0x3f)),
+        enc[2] = (char)(0x80 | (cp & 0x3f)), n = 3;
+    else
+        enc[0] = (char)(0xf0 | (cp >> 18)), enc[1] = (char)(0x80 | ((cp >> 12) & 0x3f)),
+        enc[2] = (char)(0x80 | ((cp >> 6) & 0x3f)), enc[3] = (char)(0x80 | (cp & 0x3f)), n = 4;
+    const int len = rbx_text_len();
+    if (len + n >= (int)sizeof(rbx_text_buf)) return;
+    memmove(rbx_text_buf + rbx_text_caret + n, rbx_text_buf + rbx_text_caret,
+            (size_t)(len - rbx_text_caret + 1));
+    memcpy(rbx_text_buf + rbx_text_caret, enc, (size_t)n);
+    rbx_text_caret += n;
+    rbx_text_dirty = 1;
+}
+// The character an evdev key types on a US layout (Shift / Caps Lock applied), or 0.
+static int rbx_evdev_char(int evdev, int meta) {
+    const int shift = (meta & 0x01) != 0, caps = (meta & 0x100000) != 0;
+    static const char letters[128] = {
+        [16] = 'q', [17] = 'w', [18] = 'e', [19] = 'r', [20] = 't', [21] = 'y', [22] = 'u',
+        [23] = 'i', [24] = 'o', [25] = 'p', [30] = 'a', [31] = 's', [32] = 'd', [33] = 'f',
+        [34] = 'g', [35] = 'h', [36] = 'j', [37] = 'k', [38] = 'l', [44] = 'z', [45] = 'x',
+        [46] = 'c', [47] = 'v', [48] = 'b', [49] = 'n', [50] = 'm'
+    };
+    if (evdev >= 2 && evdev <= 11) { // 1..9, 0
+        static const char plain[] = "1234567890", shifted[] = "!@#$%^&*()";
+        return (unsigned char)(shift ? shifted[evdev - 2] : plain[evdev - 2]);
+    }
+    if (evdev >= 0 && evdev < (int)sizeof(letters) && letters[evdev]) {
+        const int c = letters[evdev];
+        return shift != caps ? c - 'a' + 'A' : c;
+    }
+    switch (evdev) {
+    case 12: return shift ? '_' : '-';
+    case 13: return shift ? '+' : '=';
+    case 26: return shift ? '{' : '[';
+    case 27: return shift ? '}' : ']';
+    case 39: return shift ? ':' : ';';
+    case 40: return shift ? '"' : '\'';
+    case 41: return shift ? '~' : '`';
+    case 43: case 86: return shift ? '|' : '\\';
+    case 51: return shift ? '<' : ',';
+    case 52: return shift ? '>' : '.';
+    case 53: return shift ? '?' : '/';
+    case 57: return ' ';
+    case 55: return '*';
+    case 71: return '7';
+    case 72: return '8';
+    case 73: return '9';
+    case 74: return '-';
+    case 75: return '4';
+    case 76: return '5';
+    case 77: return '6';
+    case 78: return '+';
+    case 79: return '1';
+    case 80: return '2';
+    case 81: return '3';
+    case 82: return '0';
+    case 83: return '.';
+    case 98: return '/';
+    case 96: case 28: return '\n';
+    default: return 0;
+    }
+}
+// 1: the text box took this key (so the engine's key input does not see it too)
+static int rbx_text_key(int evdev, int repeat) {
+    (void)repeat;
+    if (!rbx_text_edit) return 0;
+    if (rbx_text_enter || rbx_text_esc) return 1; // it is closing: no more edits
+    const int len = rbx_text_len();
+    switch (evdev) {
+    case 14: // Backspace
+        if (rbx_text_caret > 0) {
+            const int p = rbx_utf8_prev(rbx_text_caret);
+            memmove(rbx_text_buf + p, rbx_text_buf + rbx_text_caret, (size_t)(len - rbx_text_caret + 1));
+            rbx_text_caret = p;
+            rbx_text_dirty = 1;
+        }
+        return 1;
+    case 111: { // Delete (forward)
+        const int next = rbx_utf8_next(rbx_text_caret);
+        if (next > rbx_text_caret) {
+            memmove(rbx_text_buf + rbx_text_caret, rbx_text_buf + next, (size_t)(len - next + 1));
+            rbx_text_dirty = 1;
+        }
+        return 1;
+    }
+    case 105: rbx_text_caret = rbx_utf8_prev(rbx_text_caret); return 1; // Left
+    case 106: rbx_text_caret = rbx_utf8_next(rbx_text_caret); return 1; // Right
+    case 102: rbx_text_caret = 0; return 1;                            // MOVE_HOME
+    case 107: rbx_text_caret = len; return 1;                          // MOVE_END
+    case 103: case 108: case 104: case 109: return 1;                  // up / down / page up / page down: one line
+    case 28: case 96: rbx_text_enter = 1; return 1;                    // Enter: the final text
+    case 1: rbx_text_esc = 1; return 1;                                // Escape: closed without it
+    default: break;
+    }
+    if (rbx_key_meta() & (0x02 | 0x1000 | 0x10000)) return 0; // Alt / Ctrl / Meta: the app's shortcut
+    const int cp = rbx_evdev_char(evdev, rbx_key_meta());
+    if (cp >= 32 && cp != 127) { // printable (a held key repeats too: Android's framework does)
+        rbx_text_insert(cp);
+        return 1;
+    }
+    return 0;
+}
+static void rbx_text_open(long long handle, const char *initial) {
+    rbx_text_handle = handle;
+    snprintf(rbx_text_buf, sizeof(rbx_text_buf), "%s", initial ? initial : "");
+    rbx_text_caret = rbx_text_len();
+    rbx_text_dirty = rbx_text_enter = rbx_text_esc = 0;
+    rbx_text_gen++;
+    if (!rbx_text_gen) rbx_text_gen = 1;
+    rbx_text_edit = 1;
+    droid_log("keyboard: the physical keyboard edits the text box (%d character(s))", rbx_text_caret);
+}
+static void rbx_text_close(void) {
+    rbx_text_edit = 0;
+    // (the buffer, the caret and rbx_key_text stay: keys held as the box closed keep their
+    // release paired with the swallowed down, and rbx_text_open resets the buffer for the next)
+}
+static void rbx_text_send(int final) { // 0: as typed, 1: Enter (final), 2: Escape (cancelled)
+    typedef void (*pass_fn)(void *, void *, int64_t, void *, int32_t, int32_t);
+    typedef void (*one_fn)(void *, void *, int64_t);
+    typedef void (*sync_fn)(void *, void *, void *, int32_t);
+    // (a copy: hideKeyboard may close the box on the engine's thread while this runs)
+    char text[sizeof(rbx_text_buf)];
+    memcpy(text, rbx_text_buf, sizeof(text));
+    const int caret = rbx_text_caret;
+    pass_fn pass = (pass_fn)exported("Java_com_roblox_engine_jni_NativeGLInterface_nativePassText");
+    one_fn ret = (one_fn)exported("Java_com_roblox_engine_jni_NativeGLInterface_nativeReturnPressedFromOnScreenKeyboard");
+    one_fn rel = (one_fn)exported("Java_com_roblox_engine_jni_NativeGLInterface_nativeReleaseFocus");
+    sync_fn sync = (sync_fn)exported("Java_com_roblox_engine_jni_NativeGLInterface_syncTextboxTextAndCursorPosition2");
+    void *cenv = env;
+    void *cls = strdup("com/roblox/engine/jni/NativeGLInterface");
+    int chars = 0;
+    for (int i = 0; i < caret && text[i]; i++) chars += ((unsigned char)text[i] & 0xc0) != 0x80;
+    if (final == 2) {
+        if (rel) rel(cenv, cls, rbx_text_handle);
+        droid_log("keyboard: closed without text (Escape)");
+        return;
+    }
+    if (!pass) return;
+    void *s = jni->NewStringUTF(&jni, text);
+    if (sync) sync(cenv, cls, s, chars);
+    pass(cenv, cls, rbx_text_handle, s, 0, chars); // as the user typed it
+    if (final) {
+        if (ret) ret(cenv, cls, rbx_text_handle);             // Enter (RbxKeyboard$b.onEditorAction)
+        pass(cenv, cls, rbx_text_handle, s, 1, chars);        // the final text
+        droid_log("keyboard: the text box got its %d character(s)", chars);
+    }
+    memset(text, 0, sizeof(text));
+}
+static void rbx_kb_open_pending(void) {
+    if (!rbx_kb_pend || rbx_kb_stale) return;
+    const long long h = rbx_kb_pend;
+    rbx_kb_pend = 0;
+    rbx_keyboard_open(h, rbx_kb_pend_init);
+}
+static void rbx_text_poll(void) {
+    if (!rbx_text_edit) return;
+    if (rbx_text_esc || rbx_text_enter) {
+        rbx_text_send(rbx_text_esc ? 2 : 1);
+        rbx_text_close();
+        rbx_kb_busy = 0;
+        rbx_kb_open_pending();
+        return;
+    }
+    if (!rbx_text_dirty) return;
+    rbx_text_dirty = 0;
+    rbx_text_send(0);
+}
 // on the host's main loop thread: the answer to Roblox, as its Java keyboard does (RbxKeyboard.k + a + b)
 static void rbx_kb_poll(void) {
+    rbx_text_poll();
     if (!rbx_kb_ready) return;
     rbx_kb_ready = 0;
     typedef void (*pass_fn)(void *, void *, int64_t, void *, int32_t, int32_t);
@@ -2102,13 +2306,16 @@ static void rbx_kb_poll(void) {
     }
     memset(rbx_kb_text, 0, sizeof(rbx_kb_text));
     rbx_kb_busy = 0;
-    if (rbx_kb_pend && !rbx_kb_stale) { // another text box asked while this one was answered: its keyboard now
-        const long long h = rbx_kb_pend;
-        rbx_kb_pend = 0;
-        rbx_keyboard_open(h, rbx_kb_pend_init);
-    }
+    rbx_kb_open_pending(); // another text box asked while this one was answered: its keyboard now
 }
-void rbx_keyboard_hidden(void) { rbx_kb_stale = 1; rbx_kb_pend = 0; } // from java_layer.c: NativeGLJavaInterface.hideKeyboard
+void rbx_keyboard_hidden(void) { // from java_layer.c: NativeGLJavaInterface.hideKeyboard
+    if (rbx_text_edit) { // the app closed the box itself (a game script, a new UI): not the keyboard's answer
+        rbx_text_close();
+        rbx_kb_busy = 0;
+    }
+    rbx_kb_stale = 1;
+    rbx_kb_pend = 0;
+}
 void rbx_keyboard_open(long long handle, const char *initial) { // from java_layer.c: NativeGLJavaInterface.showKeyboard
     if (__sync_lock_test_and_set(&rbx_kb_busy, 1)) { // one at a time (the engine shows it again at once)
         if (handle != rbx_kb_cur) { // another text box: after this one
@@ -2118,6 +2325,14 @@ void rbx_keyboard_open(long long handle, const char *initial) { // from java_lay
         return;
     }
     rbx_kb_cur = handle;
+    // A physical keyboard edits the box itself (typing works in every text box and every game);
+    // without one, the console's IME dialog types it, as before (and if neither, the box stays
+    // empty rather than closing at once).
+    if (ps5_input_keyboard_count() > 0 || !droid_keyboard_available()) {
+        rbx_kb_stale = 0;
+        rbx_text_open(handle, initial);
+        return;
+    }
     rbx_kb_job *j = calloc(1, sizeof(*j));
     pthread_t t;
     if (!j) { rbx_kb_busy = 0; return; }
@@ -2455,7 +2670,6 @@ static void rbx_send_app_input_focused(void) {
 static int rbx_leave_stage; // 0: idle, 1: +350ms rebind, 2: +1800ms verify/rebind
 static int64_t rbx_leave_at;
 void rbx_on_game_did_leave(void) {
-    rbx_kb_release_all();
     __atomic_store_n(&rbx_in_exp, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&rbx_leave_at, now_ms_i(), __ATOMIC_RELAXED);
     __atomic_store_n(&rbx_leave_stage, 1, __ATOMIC_RELEASE);
@@ -2463,9 +2677,10 @@ void rbx_on_game_did_leave(void) {
     rbx_diag_post_leave_touches = 0;
     droid_log("roblox: gameDidLeave -> scheduling NativeInputInterface DataModel rebind");
 }
+void rbx_on_game_loaded(void) { rbx_seed_bump(); }
 void rbx_on_experience_start(void) {
     rbx_capture_lua_dm();
-    rbx_kb_release_all();
+    rbx_seed_bump();
     __atomic_store_n(&rbx_in_exp, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&rbx_leave_stage, 0, __ATOMIC_RELEASE);
     rbx_diag_post_leave_btns = 0;

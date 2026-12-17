@@ -6401,6 +6401,7 @@ void rbx_keyboard_open(long long handle, const char *initial); // gameactivity_h
 void rbx_keyboard_hidden(void);       // gameactivity_host.c
 void rbx_on_game_did_leave(void);     // gameactivity_host.c
 void rbx_on_experience_start(void);   // gameactivity_host.c
+void rbx_on_game_loaded(void);        // gameactivity_host.c
 static jvalue rbx_game_did_leave(jobject self, const jvalue *a) {
     (void)self;
     (void)a;
@@ -6411,6 +6412,12 @@ static jvalue rbx_experience_start(jobject self, const jvalue *a) {
     (void)self;
     (void)a;
     rbx_on_experience_start();
+    return V();
+}
+static jvalue rbx_game_loaded(jobject self, const jvalue *a) {
+    (void)self;
+    (void)a;
+    rbx_on_game_loaded();
     return V();
 }
 
@@ -7247,8 +7254,8 @@ static const jmeth methods[] = {
     { NULL, "gameActivity_onAppReady", "(Ljava/lang/String;)V", rb_void },
     { "com/roblox/client/startup/NativeHelper", "gameActivity_onFlagsLoaded", "(Ljava/nio/ByteBuffer;)V", rb_void },
     { NULL, "gameActivity_onFlagsLoaded", "(Ljava/nio/ByteBuffer;)V", rb_void },
-    { "com/roblox/client/startup/NativeHelper", "gameActivity_onGameLoaded", "(J)V", rb_void },
-    { NULL, "gameActivity_onGameLoaded", "(J)V", rb_void },
+    { "com/roblox/client/startup/NativeHelper", "gameActivity_onGameLoaded", "(J)V", rbx_game_loaded },
+    { NULL, "gameActivity_onGameLoaded", "(J)V", rbx_game_loaded },
     { "com/roblox/client/startup/NativeHelper", "gameActivity_onLuaAppDidReturn", "()V", rbx_game_did_leave },
     { NULL, "gameActivity_onLuaAppDidReturn", "()V", rbx_game_did_leave },
     { "com/roblox/client/startup/NativeHelper", "gameActivity_onScreenOrientationChanged", "(IZ)V", rb_void },

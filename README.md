@@ -46,15 +46,16 @@ buttons directly, so chat typing, keyboard shortcuts, a game's own key bindings,
 clicking the Roblox menus all work beside the DualSense.
 
 - **Keyboard:** letters, digits, Enter, Esc, Space, Tab, Backspace, the modifiers, the arrow
-  keys, F1-F24, the keypad, Home / End / Page Up / Page Down / Insert / Delete. Held keys repeat
-  as they do on Android (500 ms, then every 40 ms). Roblox's own Android client has no key
-  bindings for walking or for moving Home's selection, so on top of the key events W A S D / the
-  arrow keys also tilt the pad's left stick, Space is Cross (jump) and Esc is Start (the Roblox
-  menu) in a game, and the arrows / Enter / Esc move Home's selection. In a text box every key
-  edits the text, whether or not a game has the keyboard bound.
-- **Mouse:** movement, left / right / middle buttons, and the wheel. In a game, holding the
-  right button turns the camera; when Roblox captures the mouse (first-person or Shift Lock) the
-  mouse looks around and the cursor is hidden.
+  keys, F1-F24, the keypad, Home / End / Page Up / Page Down / Insert / Delete. Every key is
+  passed to Roblox as a native keyboard event (Linux evdev codes and Android modifier state), so
+  Roblox's own bindings - walking with W A S D or the arrows, jumping with Space, its shortcuts
+  and Home's selection - work directly, with no gamepad emulation. Held keys repeat as they do
+  on Android (500 ms, then every 40 ms). With a physical keyboard connected, text boxes are
+  edited straight from that keyboard; without one, the console's on-screen keyboard appears for
+  the pad.
+- **Mouse:** movement, left / right / middle buttons, and the wheel. The engine drives pointer
+  lock itself: in a game, holding the right button turns the camera, and when Roblox captures the
+  mouse (first-person or Shift Lock) the mouse looks around and the cursor is hidden.
 - **Hot-plug:** the console's devices are re-scanned every 2 s, so a USB or Bluetooth keyboard or
   mouse connected after the app started is picked up, and one that stops answering is reopened
   when it comes back.
