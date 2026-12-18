@@ -36,11 +36,13 @@ enum { IME_MODULE = 0x0096, IME_RUNNING = 1, IME_FINISHED = 2, IME_END_OK = 0, I
        COMMON_DIALOG_ALREADY = (int)0x80B80002 };
 
 int sceSysmoduleLoadModule(uint16_t id);
+int sceSysmoduleGetModuleHandleInternal(uint32_t id, int32_t *handle);
+int sceKernelDlsym(int32_t handle, const char *symbol, void **address);
 int sceUserServiceGetInitialUser(int32_t *user);
 // libSceImeDialog's own functions, linked as any system library's (the SDK's stub library): the
-// system binds them when the module is loaded (sceSysmoduleLoadModule), as a PS5 title does.
-// (Looking them up by name - sceKernelDlsym, PC5's way - found none from a Hydroid title:
-// "init 0 status 0 result 0 term 0", 2026-11-27. PC5's title runs with more rights.)
+// linked slots are only a fallback. On this console they can stay empty even after the module is
+// loaded, so the functions are looked up in the module's handle first (PC5's way, the one that
+// works from a fake-signed title): sceSysmoduleGetModuleHandleInternal + sceKernelDlsym.
 int sceImeDialogInit(const ime_param *param, const void *extended);
 int sceImeDialogGetStatus(void);
 int sceImeDialogGetResult(ime_result *result);
@@ -49,6 +51,7 @@ int sceImeDialogTerm(void);
 
 static struct {
     int looked, status;
+    int32_t handle;
     int (*init)(const ime_param *, const void *);
     int (*get_status)(void);
     int (*get_result)(ime_result *);
@@ -57,29 +60,52 @@ static struct {
     int (*common_init)(void);
 } ime;
 
+static void *ime_symbol(const char *name) {
+    void *fn = NULL;
+    if (ime.handle >= 0 && sceKernelDlsym && sceKernelDlsym(ime.handle, name, &fn) == 0 && fn) return fn;
+    // Fall back to the title's linked stub slot (a live read: these references keep the functions
+    // in the title's imports.txt; app_main.c's droid_import_now reads the same slot).
+    if (!strcmp(name, "sceImeDialogInit")) return (void *)(uintptr_t)sceImeDialogInit;
+    if (!strcmp(name, "sceImeDialogGetStatus")) return (void *)(uintptr_t)sceImeDialogGetStatus;
+    if (!strcmp(name, "sceImeDialogGetResult")) return (void *)(uintptr_t)sceImeDialogGetResult;
+    if (!strcmp(name, "sceImeDialogAbort")) return (void *)(uintptr_t)sceImeDialogAbort;
+    if (!strcmp(name, "sceImeDialogTerm")) return (void *)(uintptr_t)sceImeDialogTerm;
+    void *droid_import_now(const char *name); // app_main.c: any other linked slot, if the module bound it
+    return droid_import_now(name);
+}
+
 static int ime_find(void) {
-    if (ime.looked) return ime.status == 0;
+    if (ime.looked) return ime.init && ime.get_status && ime.get_result && ime.term;
     ime.looked = 1;
+    ime.handle = -1;
     ime.status = sceSysmoduleLoadModule(IME_MODULE);
-    droid_log("keyboard: the console's keyboard module: %s (%#x)", ime.status == 0 ? "loaded" : "not loaded", (unsigned)ime.status);
-    if (ime.status != 0) return 0;
-    // the functions' slots now: the console may leave them empty (the module came after the
-    // title's start) - then there is no keyboard, never a jump to 0
-    void *droid_import_now(const char *name); // app_main.c
-    static const char *const needed[] = { "sceImeDialogInit", "sceImeDialogGetStatus", "sceImeDialogGetResult", "sceImeDialogTerm" };
-    for (size_t i = 0; i < sizeof(needed) / sizeof(needed[0]); i++)
-        if (!droid_import_now(needed[i])) {
-            droid_log("keyboard: %s still has no code after the module was loaded: no keyboard", needed[i]);
-            ime.status = -2;
-            return 0;
+    int32_t handle = -1;
+    if (sceSysmoduleGetModuleHandleInternal) {
+        int rc = sceSysmoduleGetModuleHandleInternal(IME_MODULE, &handle);
+        if (rc || handle < 0) {
+            handle = -1;
+            rc = sceSysmoduleGetModuleHandleInternal(0x80000000u | IME_MODULE, &handle);
+            if (rc || handle < 0) handle = -1;
         }
-    droid_log("keyboard: the module's functions are there");
-    ime.init = sceImeDialogInit;
-    ime.get_status = sceImeDialogGetStatus;
-    ime.get_result = sceImeDialogGetResult;
-    ime.abort = sceImeDialogAbort;
-    ime.term = sceImeDialogTerm;
-    ime.common_init = NULL; // (not needed by the keyboard's own dialog; PC5 called it only when found)
+    }
+    ime.handle = handle;
+    droid_log("keyboard: module %#x load %#x, handle %d", (unsigned)IME_MODULE, (unsigned)ime.status, (int)ime.handle);
+    ime.init = (int (*)(const ime_param *, const void *))ime_symbol("sceImeDialogInit");
+    ime.get_status = (int (*)(void))ime_symbol("sceImeDialogGetStatus");
+    ime.get_result = (int (*)(ime_result *))ime_symbol("sceImeDialogGetResult");
+    ime.abort = (int (*)(void))ime_symbol("sceImeDialogAbort");
+    ime.term = (int (*)(void))ime_symbol("sceImeDialogTerm");
+    ime.common_init = (int (*)(void))ime_symbol("sceCommonDialogInitialize");
+    if (!ime.init || !ime.get_status || !ime.get_result || !ime.term) {
+        droid_log("keyboard: %s%s%s%s missing",
+                  ime.init ? "" : "sceImeDialogInit ", ime.get_status ? "" : "sceImeDialogGetStatus ",
+                  ime.get_result ? "" : "sceImeDialogGetResult ", ime.term ? "" : "sceImeDialogTerm ");
+        ime.status = -2;
+        return 0;
+    }
+    droid_log("keyboard: the module's functions are there (init %p, status %p, result %p, term %p, abort %p, common %p)",
+              (void *)ime.init, (void *)ime.get_status, (void *)ime.get_result, (void *)ime.term,
+              (void *)ime.abort, (void *)ime.common_init);
     return 1;
 }
 

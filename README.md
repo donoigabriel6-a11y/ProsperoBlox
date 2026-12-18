@@ -52,16 +52,23 @@ clicking the Roblox menus all work beside the DualSense.
   and Home's selection - work directly, with no gamepad emulation. Held keys repeat as they do
   on Android (500 ms, then every 40 ms). With a physical keyboard connected, text boxes are
   edited straight from that keyboard; without one, the console's on-screen keyboard appears for
-  the pad.
+  the pad (Issue #4: the dialog's functions are resolved from its loaded system module with
+  `sceSysmoduleGetModuleHandleInternal` and `sceKernelDlsym`, so the keyboard opens on firmware
+  whose stub slots stay empty).
 - **Mouse:** movement, left / right / middle buttons, and the wheel. The engine drives pointer
   lock itself: in a game, holding the right button turns the camera, and when Roblox captures the
   mouse (first-person or Shift Lock) the mouse looks around and the cursor is hidden.
 - **Hot-plug:** the console's devices are re-scanned every 2 s, so a USB or Bluetooth keyboard or
   mouse connected after the app started is picked up, and one that stops answering is reopened
   when it comes back.
-- **Pad:** everything the app has always done (the pad can still act as the cursor with the
-  touchpad click). After leaving a game the pad is connected again once Roblox has rebuilt its
-  input, so Home responds to it as it does on the app's first start.
+- **Pad:** the pad starts as the mouse cursor (either stick moves it, Cross clicks, the touchpad
+  click switches modes). Pressing any other button switches to the gamepad: left stick moves and
+  D-pad selects in menus, right stick turns the camera, and L2 / R2 are the triggers. Roblox
+  menus scroll with the **left stick or D-pad** (the right stick turns the camera, it does not
+  scroll menus); click the touchpad to go back to the mouse cursor. After leaving a game the pad
+  is connected again once Roblox has rebuilt its input, so Home responds to it as it does on the
+  app's first start. The stick axes are resent neutral when the gamepad takes over and for a
+  moment after a stick lets go, against Roblox's Virtual Cursor camera latch (Issue #2).
 
 The hot-plug detection and FPS / Shift-Lock mouse capture are ported from **OdobGames**' upstream
 keyboard and mouse support ([roblox-ps5](https://github.com/OdobGames/roblox-ps5), commit
@@ -124,6 +131,15 @@ An app update replaces the app's folder: set `graphics` again after updating if 
 - **Updates replace the app's folder:** `app_settings.txt` and `tools.txt` there are reset, and a
   game file kept in the app's own folder is gone. Keep Roblox's file in `/data/hydroid/games/`;
   the account and caches in `/data/android-fast/games/` survive.
+- **Controller in menus (can't scroll):** the controller starts as the mouse cursor (either stick
+  moves it, Cross clicks); press any button (or move a stick for a second) to switch to gamepad
+  mode. Roblox moves the menu selection and scrolls with the **left stick or D-pad**; the right
+  stick turns the in-game camera and does not scroll menus. Click the touchpad to go back to the
+  cursor. See the Pad note under [Keyboard and mouse](#keyboard-and-mouse).
+- **"Waiting for an available server" (Blox Fruits):** that message and the matching join are
+  Roblox's matchmaking / the experience's own server, not the app's input or native library; the
+  app does not choose the server. Try Play again, pick another server or region, and wait if the
+  experience is busy.
 - **Region availability:** Roblox decides which regions it serves from the connection's IP
   address. ProsperoBlox reports the console's language and locale to Roblox, but it does not
   change or bypass regional availability; a region Roblox does not serve needs a different

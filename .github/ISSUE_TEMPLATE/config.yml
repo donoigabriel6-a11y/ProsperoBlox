@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Latest ProsperoBlox release
+    url: https://github.com/donoigabriel6-a11y/ProsperoBlox/releases/latest
+    about: Download the newest build and check whether your problem is already fixed.
+  - name: ProsperoBlox on ProsperoStore
+    url: https://prosperostore.net/app/PPSA90001/
+    about: Install the app from ProsperoStore.
+  - name: Question or help (Discord)
+    url: https://discord.gg/pVv8pt2QBn
+    about: Ask for help, or report a problem if you would rather not open an issue.

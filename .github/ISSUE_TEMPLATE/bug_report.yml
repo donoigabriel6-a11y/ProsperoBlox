@@ -1,0 +1,93 @@
+name: Bug report
+description: Something in ProsperoBlox is not working as expected
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a problem with **ProsperoBlox** (`PPSA90001`). Please fill in as much as you can:
+        symptoms, the game, the controller/keyboard/mouse you used, and the log if possible.
+
+        The app log is at `/data/homebrew/PPSA90001/android.log` (or use `tools/live_log.py --host <console IP>`).
+        Never paste your account password or other private data.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before reporting
+      options:
+        - label: I am running the latest release (see the Releases page) and the problem still happens.
+          required: true
+        - label: I searched the existing issues and did not find this one.
+          required: true
+        - label: This is not about installing Roblox itself or about an account ban.
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: ProsperoBlox version
+      description: From the Releases page (for example v1.1.2).
+      placeholder: v1.1.2
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game / experience
+      description: Which experience were you in (or was it on the Home screen)?
+      placeholder: Rivals, Blox Fruits, Home, another app...
+    validations:
+      required: true
+  - type: dropdown
+    id: input
+    attributes:
+      label: Input used when it happened
+      multiple: true
+      options:
+        - DualSense controller
+        - Other controller
+        - Keyboard
+        - Mouse
+        - Console on-screen keyboard
+        - Touchpad
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Describe the problem, including what the screen, camera, cursor or input did.
+      placeholder: The camera kept turning after I let go of the right stick...
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What did you do, step by step? How often does it happen?
+      placeholder: |
+        1. Open ...
+        2. Join ...
+        3. ...
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should have happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log, screenshots or video
+      description: >
+        Drag in a screenshot/video or attach the relevant lines from
+        /data/homebrew/PPSA90001/android.log (the app log, not Roblox's own
+        account data). Logs make fixes much faster.
+      placeholder: Drag files here or paste the log lines around the moment it happened.
+    validations:
+      required: false

@@ -867,6 +867,9 @@ static unsigned char rbx_gp_down[128];
 static float rbx_gp_last[8][3];
 static float rbx_stick_m;                 // the biggest stick tilt of it (0..1)
 static int64_t rbx_stick_since;           // since when a stick is at full tilt (0: not)
+static int rbx_stick_high;                // a stick has been off-centre since the last neutral
+static int64_t rbx_gp_neutral_until;      // keep resending zero stick axes until then (0: no)
+static int64_t rbx_gp_neutral_sent;       // when the neutral axes were last resent
 static int rbx_l2_prev;
 static void rbx_x86_capture_lua_dm(void);
 // ---- Roblox DualSense haptics (fork-only): HapticProtocol MessageBus + nativeUpdateMobileHapticsState
@@ -1155,6 +1158,8 @@ static void rbx_gp_connect(void) {
     rbx_call(rbx_gp_fn[0], xr, 4, NULL, 0);
     memset(rbx_gp_last, 0, sizeof(rbx_gp_last));
     rbx_gp_up = 1;
+    rbx_stick_high = 0;
+    rbx_gp_neutral_until = 0;
     droid_log("roblox: gamepad connected (id %d, type %d): 14 keys, 8 axes", RBX_GP_DEV, RBX_GP_TYPE);
     rbx_haptics_init();
     rbx_x86_capture_lua_dm();
@@ -1192,9 +1197,10 @@ static void rbx_gp_button(int key, int down) {
         if (down) rbx_input_diag("post-leave-btn");
     }
 }
-static void rbx_gp_axis(int idx, int axis, float x, float y, float z) {
+// Always send the axis event to Roblox (even when it equals the last one: the keepalive after a
+// stick lets go and the zeroed axes on a mode switch must reach it).
+static void rbx_gp_axis_send(int idx, int axis, float x, float y, float z) {
     float *l = rbx_gp_last[idx];
-    if (l[0] == x && l[1] == y && l[2] == z) return;
     l[0] = x, l[1] = y, l[2] = z;
     const uint64_t xr[4] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls, RBX_GP_DEV, (uint64_t)axis };
     const float fr[3] = { x, y, z };
@@ -1203,6 +1209,19 @@ static void rbx_gp_axis(int idx, int axis, float x, float y, float z) {
     const int post = rbx_gp_post_home_log > 0 && (fabsf(x) > 0.3f || fabsf(y) > 0.3f || fabsf(z) > 0.3f);
     if (post) rbx_gp_post_home_log--;
     if (told++ < 12 || post) droid_log("roblox: gamepad axis %d (%.2f, %.2f, %.2f)", axis, x, y, z);
+}
+static void rbx_gp_axis(int idx, int axis, float x, float y, float z) {
+    const float *l = rbx_gp_last[idx];
+    if (l[0] == x && l[1] == y && l[2] == z) return;
+    rbx_gp_axis_send(idx, axis, x, y, z);
+}
+// All eight axes at rest (sticks, triggers, hat): sent when the gamepad becomes Roblox's again and
+// as a keepalive after a stick lets go. Roblox's Virtual Cursor camera latch (DevForum "Virtual
+// Cursor keeps camera moving when activating while moving camera") can leave the camera turning
+// after the stick is back at rest; explicit neutral axis events give the engine fresh neutrals.
+static void rbx_gp_zero_axes(void) {
+    static const int axes[8] = { 0, 1, 11, 14, 17, 18, 15, 16 };
+    for (int i = 0; i < 8; i++) rbx_gp_axis_send(i, axes[i], 0, 0, 0);
 }
 // uk/f$e.onGenericMotion: the left stick as axes 0 and 1 (x, -y), the right one (Z, RZ) as 11 and 14, the triggers 17 / 18, the hat 15 / 16
 static void rbx_gp_motion(const droid_input_event *e) {
@@ -1242,13 +1261,22 @@ static void rbx_gp_switch(int to_gamepad) {
             rbx_gp_connect();
             rbx_gp_rejoin_at = 0; // just connected cleanly: don't immediately disconnect + reconnect
         }
+        if (rbx_gp_up) {
+            rbx_gp_zero_axes(); // the gamepad's axes start at rest (no old cursor-mode value)
+            rbx_gp_motion(&rbx_last_motion); // and then whatever the pad is holding now (a stick active during the switch)
+            rbx_stick_high = rbx_last_motion.axes[0] != 0 || rbx_last_motion.axes[1] != 0 || rbx_last_motion.axes[11] != 0 ||
+                             rbx_last_motion.axes[14] != 0;
+        }
         rbx_stick_m = 0;
         rbx_stick_since = 0;
+        rbx_gp_neutral_until = 0;
         droid_notice("Roblox: gamepad mode. Click the touchpad for the mouse cursor.");
     } else {
         rbx_l2_prev = rbx_gp_last[4][2] > 0.5f; // (L2 held now: not a press in cursor mode)
         rbx_stick_m = 0;
         rbx_stick_since = 0;
+        rbx_stick_high = 0;
+        rbx_gp_neutral_until = 0;
         rbx_gp_release_all();
         rbx_haptics_stop();
         // Keep the gamepad connected in Roblox (as on Android when touching the screen): calling
@@ -1389,10 +1417,26 @@ static void rbx_remote_tick(void) {
     }
 }
 
+static void rbx_gp_neutral_tick(const int64_t t) {
+    if (!rbx_gp_neutral_until || !rbx_gp_mode || !rbx_gp_up || rbx_gp_bad) return;
+    if (t >= rbx_gp_neutral_until) {
+        rbx_gp_neutral_until = 0;
+        return;
+    }
+    if (t - rbx_gp_neutral_sent < 90) return;
+    rbx_gp_neutral_sent = t;
+    rbx_gp_axis_send(0, 0, 0, 0, 0);
+    rbx_gp_axis_send(1, 1, 0, 0, 0);
+    rbx_gp_axis_send(2, 11, 0, 0, 0);
+    rbx_gp_axis_send(3, 14, 0, 0, 0);
+    static int told;
+    if (told++ < 3) droid_log("roblox: neutral stick axes resent after release (%d)", told);
+}
 static void rbx_gp_tick(void) {
     rbx_haptics_tick();
     if (rbx_home_return_at) rbx_home_rebind_tick();
     if (rbx_gp_reconn_at) rbx_gp_resync();
+    rbx_gp_neutral_tick(now_ms_i());
     static int off = -1;
     if (off < 0) {
         extern int droid_tool(const char *name); // game_settings.c
@@ -1645,6 +1689,18 @@ static int rbx_gp_input(const droid_input_event *e) {
         return 1;
     }
     if (e->type == 2) {
+        memcpy(&rbx_last_motion, e, sizeof(rbx_last_motion)); // (the newest stick state, for a mode switch)
+        // A stick off centre marks the state; when all sticks come back to rest, keep resending
+        // neutral axes for a moment so a camera latch in Roblox's gamepad/cursor code is released.
+        const int off = e->axes[0] != 0 || e->axes[1] != 0 || e->axes[11] != 0 || e->axes[14] != 0;
+        if (off) {
+            rbx_stick_high = 1;
+            rbx_gp_neutral_until = 0;
+        } else if (rbx_stick_high) {
+            rbx_stick_high = 0;
+            rbx_gp_neutral_until = now_ms_i() + 750;
+            rbx_gp_neutral_sent = 0;
+        }
         rbx_gp_motion(e);
         return 1;
     }
