@@ -15,7 +15,8 @@ typedef struct {
 int ps5_input_open(void);
 // Once a frame: every state since the last call, in order (the handlers may be NULL).
 void ps5_input_poll(const ps5_input_handlers *handlers);
-// How many keyboards are open (the Android layer shows one only when there is a real one).
+// How many keyboards are actually connected (the Android layer shows a physical keyboard only
+// when there is a real one; empty console streams opened by sceKeyboardOpen do not count).
 int ps5_input_keyboard_count(void);
 
 #endif

@@ -54,10 +54,13 @@ clicking the Roblox menus all work beside the DualSense.
   edited straight from that keyboard; without one, the console's on-screen keyboard appears for
   the pad (Issue #4: the dialog's functions are resolved from its loaded system module with
   `sceSysmoduleGetModuleHandleInternal` and `sceKernelDlsym`, so the keyboard opens on firmware
-  whose stub slots stay empty).
+  whose stub slots stay empty). Only keyboards the console reports as connected count as attached
+  (Issue #7): a keyboard handle that opens with nothing plugged in leaves the on-screen keyboard
+  path in place, and a keyboard plugged in later is picked up.
 - **Mouse:** movement, left / right / middle buttons, and the wheel. The engine drives pointer
   lock itself: in a game, holding the right button turns the camera, and when Roblox captures the
-  mouse (first-person or Shift Lock) the mouse looks around and the cursor is hidden.
+  mouse (first-person or Shift Lock) the mouse looks around, the host's cursor is hidden and its
+  pointer stays at the centre (Issue #6).
 - **Hot-plug:** the console's devices are re-scanned every 2 s, so a USB or Bluetooth keyboard or
   mouse connected after the app started is picked up, and one that stops answering is reopened
   when it comes back.
@@ -68,7 +71,10 @@ clicking the Roblox menus all work beside the DualSense.
   scroll menus); click the touchpad to go back to the mouse cursor. After leaving a game the pad
   is connected again once Roblox has rebuilt its input, so Home responds to it as it does on the
   app's first start. The stick axes are resent neutral when the gamepad takes over and for a
-  moment after a stick lets go, against Roblox's Virtual Cursor camera latch (Issue #2).
+  moment after a stick lets go, against Roblox's Virtual Cursor camera latch (Issue #2). Sticks
+  use a radial dead zone, so a resting stick reads zero on both axes (Issue #8). A button bit
+  that shows for a single sample, and a cursor/gamepad mode switch that comes back within 40 ms,
+  are ignored, so a D-pad press is not swallowed by mode flapping (Issue #10).
 
 The hot-plug detection and FPS / Shift-Lock mouse capture are ported from **OdobGames**' upstream
 keyboard and mouse support ([roblox-ps5](https://github.com/OdobGames/roblox-ps5), commit

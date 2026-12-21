@@ -634,8 +634,11 @@ static void rbx_seed_tick(void) {
         rbx_seed_next = t;
     }
     if (!rbx_pointer_seen && !rbx_key_seen && ps5_input_keyboard_count() <= 0) return;
-    const float sx = rbx_pointer_seen ? rbx_pointer_x : SCREEN_W * 0.5f;
-    const float sy = rbx_pointer_seen ? rbx_pointer_y : SCREEN_H * 0.5f;
+    // While the engine has the mouse (FPS camera / Shift Lock) its pointer is the centre, and an
+    // absolute move anywhere else made it jump (Issue #6): seed and keepalive hover at the centre.
+    const int captured = rbx_mouse_captured();
+    const float sx = captured ? SCREEN_W * 0.5f : rbx_pointer_seen ? rbx_pointer_x : SCREEN_W * 0.5f;
+    const float sy = captured ? SCREEN_H * 0.5f : rbx_pointer_seen ? rbx_pointer_y : SCREEN_H * 0.5f;
     if (rbx_seed_since && t - rbx_seed_since < 8000 + 250 && t >= rbx_seed_next) {
         rbx_seed_next = t + 250;
         rbx_mouse_move(sx, sy, 0.0f, 0.0f);
@@ -645,6 +648,7 @@ static void rbx_seed_tick(void) {
         rbx_mouse_move(sx, sy, 0.0f, 0.0f);
     }
 }
+static int rbx_kb_present_announced; // the last value given to java_input_keyboard_present
 static void rbx_phys_poll(void) {
     static const ps5_input_handlers handlers = { rbx_phys_key, rbx_phys_mouse_move, rbx_phys_mouse_button,
                                                  rbx_phys_mouse_wheel };
@@ -653,11 +657,9 @@ static void rbx_phys_poll(void) {
     rbx_key_tick();
     rbx_seed_tick();
     // a keyboard plugged in after the start (or removed): Roblox's input device list follows it
-    static int kb_told = -1;
     const int kb_present = ps5_input_keyboard_count() > 0;
-    if (kb_told < 0) kb_told = kb_present;
-    else if (kb_present != kb_told) {
-        kb_told = kb_present;
+    if (kb_present != rbx_kb_present_announced) {
+        rbx_kb_present_announced = kb_present;
         java_input_keyboard_present(kb_present);
         droid_log("roblox: console keyboard %s", kb_present ? "connected" : "disconnected");
     }
@@ -817,26 +819,50 @@ static void cursor_tick(void) {
         return;
     }
     const int64_t t = now_ms_i();
-    double dt = cursor_last_ms ? (t - cursor_last_ms) / 1000.0 : 0;
-    if (dt > 0.05) dt = 0.05;
-    cursor_last_ms = t;
-    double m = sqrt(cursor_sx * cursor_sx + cursor_sy * cursor_sy);
-    if (m > 1) m = 1;
-    if (m > 0.14) {
-        const double speed = 1700.0 * pow((m - 0.14) / 0.86, 2.2) * dt; // px/s at full tilt, a curve
-        droid_cursor_x += (float)(cursor_sx / m * speed);
-        droid_cursor_y += (float)(cursor_sy / m * speed);
-        if (droid_cursor_x < 0) droid_cursor_x = 0;
-        if (droid_cursor_y < 0) droid_cursor_y = 0;
-        if (droid_cursor_x > SCREEN_W - 1) droid_cursor_x = SCREEN_W - 1;
-        if (droid_cursor_y > SCREEN_H - 1) droid_cursor_y = SCREEN_H - 1;
+    // The engine has the mouse (the camera while a button is held, or Shift Lock): the host's
+    // arrow is hidden and must not glide with the stick, and the pointer it hands over must stay
+    // at the centre. Before, a stick still leaning, or the arrow's old spot, was sent as an
+    // absolute position and the cursor jumped across the screen (Issue #6).
+    static int was_captured;
+    const int captured = rbx_mouse_captured();
+    if (captured) {
+        cursor_sx = cursor_sy = 0;
+        glide_start_ms = -1;
+        droid_cursor_x = SCREEN_W * 0.5f, droid_cursor_y = SCREEN_H * 0.5f;
+        rbx_mx = droid_cursor_x, rbx_my = droid_cursor_y;
+        if (rbx_phys_x >= 0) rbx_phys_x = droid_cursor_x, rbx_phys_y = droid_cursor_y;
         cursor_used_ms = t;
-        if (cursor_pressing) touch(CURSOR_SLOT, 1, droid_cursor_x, droid_cursor_y);
+        droid_cursor_shown = 0;
+        was_captured = 1;
+    } else {
+        if (was_captured) { // the camera let go: the arrow starts where the engine's pointer was left
+            was_captured = 0;
+            droid_cursor_x = SCREEN_W * 0.5f, droid_cursor_y = SCREEN_H * 0.5f;
+            rbx_mx = droid_cursor_x, rbx_my = droid_cursor_y;
+            if (rbx_phys_x >= 0) rbx_phys_x = droid_cursor_x, rbx_phys_y = droid_cursor_y;
+            cursor_used_ms = t;
+        }
+        double dt = cursor_last_ms ? (t - cursor_last_ms) / 1000.0 : 0;
+        if (dt > 0.05) dt = 0.05;
+        cursor_last_ms = t;
+        double m = sqrt(cursor_sx * cursor_sx + cursor_sy * cursor_sy);
+        if (m > 1) m = 1;
+        if (m > 0.14) {
+            const double speed = 1700.0 * pow((m - 0.14) / 0.86, 2.2) * dt; // px/s at full tilt, a curve
+            droid_cursor_x += (float)(cursor_sx / m * speed);
+            droid_cursor_y += (float)(cursor_sy / m * speed);
+            if (droid_cursor_x < 0) droid_cursor_x = 0;
+            if (droid_cursor_y < 0) droid_cursor_y = 0;
+            if (droid_cursor_x > SCREEN_W - 1) droid_cursor_x = SCREEN_W - 1;
+            if (droid_cursor_y > SCREEN_H - 1) droid_cursor_y = SCREEN_H - 1;
+            cursor_used_ms = t;
+            if (cursor_pressing) touch(CURSOR_SLOT, 1, droid_cursor_x, droid_cursor_y);
+        }
     }
     dpad_tick(t);
     keymap_tick(ga_km_finger);
     if (cursor_pressing) cursor_used_ms = t;
-    if (rbx_in_mmove_fn && !rbx_mouse_captured()) {
+    if (rbx_in_mmove_fn && !captured) {
         if (cursor_pressing || rbx_mx < 0) {
             rbx_mx = droid_cursor_x, rbx_my = droid_cursor_y;
         } else if (droid_cursor_x != rbx_mx || droid_cursor_y != rbx_my) {
@@ -844,7 +870,7 @@ static void cursor_tick(void) {
             rbx_mx = droid_cursor_x, rbx_my = droid_cursor_y;
         }
     }
-    droid_cursor_shown = !rbx_mouse_captured() && cursor_used_ms && t - cursor_used_ms < 3000;
+    droid_cursor_shown = !captured && cursor_used_ms && t - cursor_used_ms < 3000;
 }
 static int ga_r2, ga_click, ga_cross; // what holds the cursor's finger: R2, the touchpad's click, Cross
 static void ga_cursor_hold(void) {
@@ -863,6 +889,8 @@ extern void droid_notice(const char *text); // app_main.c: a message on the cons
 #define RBX_GP_TYPE 2 // uk/f.x(name): "DualSense" / "PS5" -> 2
 static uint64_t rbx_gp_fn[6]; // 0 connect, 1 key supported, 2 motion supported, 3 button, 4 axis, 5 disconnect
 static int rbx_gp_bad;
+static int rbx_gp_epoch_seen; // droid_pad_epoch the pad was last announced to Roblox at
+extern int droid_pad_epoch;   // app_main.c: counts the controller coming back
 static unsigned char rbx_gp_down[128];
 static float rbx_gp_last[8][3];
 static float rbx_stick_m;                 // the biggest stick tilt of it (0..1)
@@ -1158,6 +1186,9 @@ static void rbx_gp_connect(void) {
     rbx_call(rbx_gp_fn[0], xr, 4, NULL, 0);
     memset(rbx_gp_last, 0, sizeof(rbx_gp_last));
     rbx_gp_up = 1;
+    // Announced at this controller epoch: the first input after a switch or reconnect must reach
+    // the game, not trigger a resync that disconnects and swallows it.
+    rbx_gp_epoch_seen = droid_pad_epoch;
     rbx_stick_high = 0;
     rbx_gp_neutral_until = 0;
     droid_log("roblox: gamepad connected (id %d, type %d): 14 keys, 8 axes", RBX_GP_DEV, RBX_GP_TYPE);
@@ -1248,10 +1279,30 @@ static void rbx_gp_release_all(void) {
 static volatile int64_t rbx_gp_rejoin_at; // when a teleport / server disconnect was seen (0: none)
 static int64_t rbx_gp_reconn_at;          // step 2 of resync: reconnect after async DisconnectTask finishes
 static const char *rbx_gp_reconn_why;
+// Input that arrives during the 150 ms reconnect wait is kept and replayed once Roblox has its
+// pad back (Issue #10: the press that switched to gamepad was swallowed in that window).
+#define RBX_GP_PEND 64
+static droid_input_event rbx_gp_pend[RBX_GP_PEND];
+static int rbx_gp_pend_n;
+static int rbx_gp_input(const droid_input_event *e);
 static volatile int64_t rbx_home_return_at;
 static void rbx_gp_resync(void);
 static void rbx_home_rebind_tick(void);
 static void rbx_gp_switch(int to_gamepad) {
+    if (to_gamepad == rbx_gp_mode) return; // already there
+    static int64_t last_switch_at;
+    static int told_ignored;
+    const int64_t now = now_ms_i();
+    // A mode switch is deliberate: two in the same moment (a D-pad press arriving next to the
+    // touchpad's click, or a sample flickering for a poll) must not flip the mode back and forth
+    // and eat what was pressed (Issue #10). A second switch inside 40 ms is not a person's.
+    if (last_switch_at && now - last_switch_at < 40) {
+        if (told_ignored++ < 12)
+            droid_log("roblox: pad mode %s ignored (%lld ms after the last switch)",
+                      to_gamepad ? "gamepad" : "cursor", (long long)(now - last_switch_at));
+        return;
+    }
+    last_switch_at = now;
     if (to_gamepad) {
         ga_click = ga_cross = ga_r2 = 0; // the cursor's finger lets go
         ga_cursor_hold();
@@ -1273,6 +1324,7 @@ static void rbx_gp_switch(int to_gamepad) {
         droid_notice("Roblox: gamepad mode. Click the touchpad for the mouse cursor.");
     } else {
         rbx_l2_prev = rbx_gp_last[4][2] > 0.5f; // (L2 held now: not a press in cursor mode)
+        rbx_gp_pend_n = 0;
         rbx_stick_m = 0;
         rbx_stick_since = 0;
         rbx_stick_high = 0;
@@ -1464,7 +1516,6 @@ static void rbx_gp_tick(void) {
 // DisconnectTask on the DataModel to finish, then connect), on the first input 1.5 s after the
 // event. Returning to Home (returnToLuaApp) needs it too: without it the Home ignored the pad's
 // buttons and Roblox dropped to ~5 fps after 30 s (ca730e4, pid 132: 0ee8067 had suppressed it).
-extern int droid_pad_epoch; // app_main.c
 void rbx_gp_rejoin(void) { if (!rbx_home_return_at) rbx_gp_rejoin_at = now_ms_i(); }
 // Returning from a game to Home (pid 499, 501):
 // Entering a UGC game switches UserInputAndroid from the LuaApp Home DataModel to the game's
@@ -1641,7 +1692,6 @@ static void rbx_home_rebind_tick(void) {
     }
 }
 static void rbx_gp_resync(void) {
-    static int epoch_seen;
     const int64_t t = now_ms_i();
     if (rbx_gp_reconn_at) {
         if (t < rbx_gp_reconn_at) return;
@@ -1649,14 +1699,23 @@ static void rbx_gp_resync(void) {
         rbx_gp_connect();
         droid_log("roblox: gamepad announced again (%s)", rbx_gp_reconn_why ? rbx_gp_reconn_why : "resync");
         rbx_gp_reconn_why = NULL;
+        if (rbx_gp_pend_n && rbx_gp_up && rbx_gp_mode) {
+            droid_input_event q[RBX_GP_PEND];
+            const int n = rbx_gp_pend_n;
+            memcpy(q, rbx_gp_pend, sizeof(q[0]) * (size_t)n);
+            rbx_gp_pend_n = 0;
+            for (int i = 0; i < n; i++) rbx_gp_input(&q[i]);
+        } else {
+            rbx_gp_pend_n = 0;
+        }
         return;
     }
     if (rbx_home_return_at) return; // Home return owns the resync until old DM finishes expiring
     const int64_t at = rbx_gp_rejoin_at;
     const int epoch = droid_pad_epoch;
     const int teleported = at && t - at >= 1500;
-    if (!teleported && epoch == epoch_seen) return;
-    epoch_seen = epoch;
+    if (!teleported && epoch == rbx_gp_epoch_seen) return;
+    rbx_gp_epoch_seen = epoch;
     if (teleported) rbx_gp_rejoin_at = 0;
     if (rbx_gp_bad) return;
     if (rbx_gp_up) {
@@ -1675,7 +1734,10 @@ static void rbx_gp_resync(void) {
 static int rbx_gp_input(const droid_input_event *e) {
     if (e->type == DROID_EVENT_TOUCH) return 1; // the touchpad's fingers are not a touchscreen while the pad is a gamepad
     rbx_gp_resync();
-    if (rbx_gp_reconn_at) return 1; // waiting 150 ms for async DisconnectTask before reconnecting
+    if (rbx_gp_reconn_at) { // waiting 150 ms for async DisconnectTask before reconnecting: keep it
+        if ((e->type == 1 || e->type == 2) && rbx_gp_pend_n < RBX_GP_PEND) rbx_gp_pend[rbx_gp_pend_n++] = *e;
+        return 1;
+    }
     rbx_gp_connect();
     if (!rbx_gp_mode) return 0; // (a missing native: back to the cursor)
     if (e->type == 1) {
@@ -2996,7 +3058,8 @@ void gameactivity_run(so_module *mod, void (*poll)(void (*)(const droid_input_ev
     if (roblox) rbx_boot(env, surface, exported);
     if (roblox) { // the console's own keyboard and mouse, beside the pad
         ps5_input_open();
-        java_input_keyboard_present(ps5_input_keyboard_count() > 0);
+        rbx_kb_present_announced = ps5_input_keyboard_count() > 0;
+        java_input_keyboard_present(rbx_kb_present_announced);
         droid_log("roblox: %d console keyboard(s) on the input list", ps5_input_keyboard_count());
     }
     ga_activity = activity;

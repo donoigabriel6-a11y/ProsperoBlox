@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <math.h>
 #include <netinet/in.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -477,13 +478,17 @@ typedef struct {
     uint32_t buttons;
     uint8_t lx, ly, rx, ry, l2, r2;
     uint8_t reserved_to_connected[66];
-    int32_t connected;
+    // ScePadData.connected is one byte at 0x4c (then 3 bytes of padding): reading it as an
+    // int32 took the padding with it, so a sample could look connected / away at random.
+    uint8_t connected;
+    uint8_t connected_pad[3];
     uint64_t timestamp_us;
     uint8_t extension[16];
     uint8_t connected_count;
     uint8_t remaining[15];
 } pad_sample;
 _Static_assert(sizeof(pad_sample) == 120, "pad samples are 120 bytes");
+_Static_assert(offsetof(pad_sample, connected) == 0x4c, "the pad's connection byte sits at 0x4c");
 #define PAD_INTERCEPTED 0x80000000u
 
 #define AINPUT_EVENT_TYPE_KEY 1
@@ -509,19 +514,22 @@ static const struct { uint32_t ps5; int32_t keycode; } key_map[] = {
     { 0x40, 20 },      // down
     { 0x80, 21 },      // left
     { 0x20, 22 },      // right
-    { 0x0080, 256 },   // L2 -> analog trigger (left)
-    { 0x0040, 257 },   // R2 -> analog trigger (right)
-    { 0x0800, 258 },   // Share  -> PS button share
-    { 0x0400, 259 },   // Options (PS) -> options
-    { 0x0200, 260 },   // Create   -> create
-    { 0x0100, 261 },   // Mute   -> mute
 };
 
 typedef void (*input_sink)(const droid_input_event *);
 
-static float axis(uint8_t v) {
-    float f = (v - 127.5f) / 127.5f;
-    return (f > -0.12f && f < 0.12f) ? 0.0f : f;
+// Dead-zone in the circle, not per axis. A resting stick's noise picked a little on both axes
+// and Roblox's camera kept turning with the stick at rest (Issue #8). Outside the circle the
+// direction is kept and a tilt past the rim is clamped to 1, so a full tilt still reads 1.0.
+static void stick_xy(uint8_t x, uint8_t y, float *ox, float *oy) {
+    const float fx = (x - 127.5f) / 127.5f, fy = (y - 127.5f) / 127.5f;
+    const float m = sqrtf(fx * fx + fy * fy);
+    if (m < 0.15f) {
+        *ox = *oy = 0.0f;
+        return;
+    }
+    const float s = m > 1.0f ? 1.0f / m : 1.0f;
+    *ox = fx * s, *oy = fy * s;
 }
 
 static int pad = -1;
@@ -720,6 +728,28 @@ static double options_at;
 static int options_tap;    // a short press: down now, up at the next poll
 static uint32_t swallowed; // buttons held over a resume
 
+// A button is the game's once it has been in three samples in a row (~25 ms at the loop's 120 Hz):
+// the pad's samples can show a stray bit for a single 4 ms sample while another button is held
+// (the touchpad's click bit and the D-pad, Issue #10), and every one came up and down in Roblox's
+// pad, flipping cursor/gamepad mode and swallowing the press. Letting go waits the same, so an up
+// never lands in the middle of the next press.
+static uint32_t pad_buttons_filtered(uint32_t raw, int reset) {
+    static uint32_t stable, cand;
+    static int cand_polls;
+    if (reset) {
+        stable = cand = raw, cand_polls = 0;
+        return stable;
+    }
+    if (raw == stable) {
+        cand = raw, cand_polls = 0;
+        return stable;
+    }
+    if (raw != cand) cand = raw, cand_polls = 0;
+    if (++cand_polls < 3) return stable;
+    stable = cand, cand_polls = 0;
+    return stable;
+}
+
 static void pad_poll(input_sink sink) {
 #ifdef DROID_PC
     pc_input_poll(sink);
@@ -728,13 +758,35 @@ static void pad_poll(input_sink sink) {
     rumble_tick(); // a game's vibration (droid_pad_rumble) stops on time
     pad_sample samples[16];
     const pad_sample *p = NULL;
-    if (!droid_game_paused) { // (paused: the menu reads the pad)
+    const int paused = droid_game_paused; // (paused: the menu reads the pad, the game gets nothing)
+    if (!paused) {
         p = pad_read(samples);
-        if (!p) return;
+        if (!p) return; // no sample this time
     }
+    // A sample that is not the pad's (the system's own menu has it, or it is away) is not the
+    // pad at rest: feeding it as zero buttons made every held button come up and go down again
+    // poll after poll, and Roblox's cursor/gamepad switch flipped with it. A short blip (a toast
+    // on the screen) is ignored completely; only after half a second is what the game holds let go,
+    // once, and the pad's state is taken fresh when it comes back.
+    static int pad_live_seen = 1;
+    static int pad_let_go;
+    static double pad_dead_at;
     int live = p && p->connected && !(p->buttons & PAD_INTERCEPTED);
-    uint32_t buttons = live ? p->buttons : 0;
-    if (live) { // the motion: the accelerometer (g) at offset 28, the gyroscope (rad/s) at 40, turned into a
+    uint32_t buttons;
+    if (!live) {
+        const double t = pad_now_s();
+        if (pad_live_seen) pad_live_seen = 0, pad_let_go = 0, pad_dead_at = t;
+        if (!paused && !pad_let_go && t - pad_dead_at < 0.5) return; // a blip: the game's state is still right
+        pad_let_go = 1;
+        options_state = 0;
+        options_tap = 0;
+        swallowed = 0;
+        buttons = 0;
+    } else {
+        pad_live_seen = 1;
+        pad_let_go = 0;
+        buttons = p->buttons;
+        // the motion: the accelerometer (g) at offset 28, the gyroscope (rad/s) at 40, turned into a
         // phone's frame (landscape, screen towards you: x right, y up the screen, z out of it); the
         // DualSense's: x right, y up out of its top, z towards you
         float a[3], g[3];
@@ -749,6 +801,8 @@ static void pad_poll(input_sink sink) {
             say(0, "pad: motion sample: accel %.3f %.3f %.3f g, gyro %.3f %.3f %.3f rad/s", a[0], a[1], a[2], g[0], g[1], g[2]);
         }
     }
+    const int resumed = quick_menu_resumed();
+    buttons = pad_buttons_filtered(buttons, resumed);
     { // L3 + R3 held 1.5 s: the screen the game is given, wide <-> phone; kept, from its next start
         static double both_at;
         static int done;
@@ -768,7 +822,7 @@ static void pad_poll(input_sink sink) {
             done = 0;
         }
     }
-    if (quick_menu_resumed()) swallowed = buttons;
+    if (resumed) swallowed = buttons;
     swallowed &= buttons;
     buttons &= ~swallowed;
     if (options_tap) { // the short press's up
@@ -821,10 +875,13 @@ static void pad_poll(input_sink sink) {
         e.type = AINPUT_EVENT_TYPE_MOTION;
         e.source = AINPUT_SOURCE_JOYSTICK;
         e.action = AMOTION_EVENT_ACTION_MOVE;
-        e.axes[0] = axis(now[0]);     // AXIS_X
-        e.axes[1] = axis(now[1]);     // AXIS_Y
-        e.axes[11] = axis(now[2]);    // AXIS_Z
-        e.axes[14] = axis(now[3]);    // AXIS_RZ
+        float lx, ly, rx, ry;
+        stick_xy(now[0], now[1], &lx, &ly);
+        stick_xy(now[2], now[3], &rx, &ry);
+        e.axes[0] = lx;  // AXIS_X
+        e.axes[1] = ly;  // AXIS_Y
+        e.axes[11] = rx; // AXIS_Z
+        e.axes[14] = ry; // AXIS_RZ
         e.axes[17] = now[4] / 255.0f; // AXIS_LTRIGGER
         e.axes[18] = now[5] / 255.0f; // AXIS_RTRIGGER
         e.axes[15] = (float)((int)now[6] - 1); // AXIS_HAT_X

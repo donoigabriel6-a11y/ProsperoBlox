@@ -97,7 +97,7 @@ typedef struct {
 } kb_slot;
 static kb_slot kb[KB_SLOTS];
 static int kb_users_n;     // the user list the slots were built from
-static int kb_open_count;  // keyboards opened (ps5_input_keyboard_count)
+static int kb_open_count;  // handles opened (a stream exists even with no keyboard plugged in)
 static int kb_inited, mouse_inited;
 static int mouse_user;
 static int64_t last_probe_ms;
@@ -297,7 +297,14 @@ int ps5_input_open(void) {
     return kb_open_count > 0 || mice_open_count() > 0;
 }
 
-int ps5_input_keyboard_count(void) { return kb_open_count; }
+// Only keyboards the console reports as connected: sceKeyboardOpen succeeds (and keeps a handle
+// open, one per index) with no keyboard plugged in at all, so opened handles are not keyboards.
+int ps5_input_keyboard_count(void) {
+    int n = 0;
+    for (int s = 0; s < kb_users_n * KB_DEVICES && s < KB_SLOTS; s++)
+        if (kb[s].handle >= 0 && kb[s].connected) n++;
+    return n;
+}
 
 static void kb_apply_union(const uint8_t *now, const ps5_input_handlers *h) {
     if (!h || !h->key) {
