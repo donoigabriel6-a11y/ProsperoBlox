@@ -381,6 +381,7 @@ static void rbx_mouse_move(float x, float y, float dx, float dy) {
 // with Android's modifier mask, a mouse's counts become its x, y and deltas. The pad keeps its
 // own path.
 extern float droid_cursor_x, droid_cursor_y; // unity_host.c
+extern volatile int droid_cursor_shown;     // gles_bridge.c / vulkan_bridge.c: the host arrow
 static int64_t now_ms_i(void);
 static int64_t cursor_used_ms;
 static uint64_t rbx_in_key_fn, rbx_in_wheel_fn, rbx_in_mlock_fn;
@@ -561,8 +562,10 @@ static void rbx_phys_key(unsigned usage, int down) {
 // captured (FPS camera / Shift Lock) the pointer stays at the centre and the engine gets the
 // raw deltas, and the host's pointer is hidden.
 static float rbx_phys_x = -1, rbx_phys_y = -1;
+static int64_t rbx_phys_used_ms; // last physical mouse activity (move, button, wheel)
 static int rbx_mouse_lock;
 static int rbx_mouse_captured(void) { return rbx_mouse_lock; }
+static void rbx_capture_sync(int captured); // below (centres and hides both cursors)
 static int rbx_is_mouse_locked(void) {
     if (!rbx_in_mlock_fn) return 0;
     int ok = 0;
@@ -570,25 +573,35 @@ static int rbx_is_mouse_locked(void) {
     return (arm_call_full(rbx_in_mlock_fn, xr, 2, NULL, 0, NULL, 0, &ok) & 1) != 0;
 }
 static void rbx_phys_mouse_move(int dx, int dy) {
+    const int64_t t = now_ms_i();
     if (rbx_phys_x < 0) rbx_phys_x = SCREEN_W / 2, rbx_phys_y = SCREEN_H / 2;
     rbx_mouse_lock = rbx_is_mouse_locked();
+    rbx_capture_sync(rbx_mouse_lock);
+    rbx_phys_used_ms = t;
     if (rbx_mouse_captured()) {
+        droid_cursor_shown = 0;
         rbx_mouse_move(SCREEN_W * 0.5f, SCREEN_H * 0.5f, (float)dx, (float)dy);
-        cursor_used_ms = now_ms_i();
         return;
     }
+    const float ox = rbx_phys_x, oy = rbx_phys_y;
     rbx_phys_x += dx;
     rbx_phys_y += dy;
     if (rbx_phys_x < 0) rbx_phys_x = 0;
     if (rbx_phys_y < 0) rbx_phys_y = 0;
     if (rbx_phys_x > SCREEN_W - 1) rbx_phys_x = SCREEN_W - 1;
     if (rbx_phys_y > SCREEN_H - 1) rbx_phys_y = SCREEN_H - 1;
-    rbx_mouse_move(rbx_phys_x, rbx_phys_y, (float)dx, (float)dy);
+    // The absolute point and the delta are both clamped (as the app's Java y() does): raw counts
+    // past the edge would disagree with the position handed over with them.
+    rbx_mouse_move(rbx_phys_x, rbx_phys_y, rbx_phys_x - ox, rbx_phys_y - oy);
     droid_cursor_x = rbx_phys_x, droid_cursor_y = rbx_phys_y;
     rbx_mx = rbx_phys_x, rbx_my = rbx_phys_y;
-    cursor_used_ms = now_ms_i();
+    // Roblox draws its own cursor from this pointer and uses it for aiming and clicks; the host
+    // arrow is only for the stick's virtual cursor, so hide it while the physical mouse drives
+    // the engine (Issue #11: no second, faster cursor at the same time).
+    if (rbx_in_mmove_fn) droid_cursor_shown = 0;
 }
 static void rbx_phys_mouse_button(int button, int down) {
+    rbx_phys_used_ms = now_ms_i();
     if (rbx_phys_x < 0) rbx_phys_x = SCREEN_W / 2, rbx_phys_y = SCREEN_H / 2;
     if (!rbx_in_mbtn_fn) return;
     // the engine's button index: 0 left, 1 right, 2 middle. Android has well-defined back /
@@ -600,6 +613,7 @@ static void rbx_phys_mouse_button(int button, int down) {
     else if (button == 4) index = 2;
     if (index < 0) return;
     rbx_mouse_lock = rbx_is_mouse_locked();
+    rbx_capture_sync(rbx_mouse_lock);
     const int captured = rbx_mouse_captured();
     const uint64_t xr[4] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls, (uint64_t)(down != 0),
                              (uint64_t)index };
@@ -607,9 +621,11 @@ static void rbx_phys_mouse_button(int button, int down) {
     rbx_call(rbx_in_mbtn_fn, xr, 4, fr, 2);
 }
 static void rbx_phys_mouse_wheel(int delta) {
+    rbx_phys_used_ms = now_ms_i();
     if (rbx_phys_x < 0) rbx_phys_x = SCREEN_W / 2, rbx_phys_y = SCREEN_H / 2;
     if (!rbx_in_wheel_fn) return;
     rbx_mouse_lock = rbx_is_mouse_locked();
+    rbx_capture_sync(rbx_mouse_lock);
     const int captured = rbx_mouse_captured();
     const float fr[3] = { captured ? SCREEN_W * 0.5f : rbx_phys_x, captured ? SCREEN_H * 0.5f : rbx_phys_y,
                           (float)delta };
@@ -653,6 +669,7 @@ static void rbx_phys_poll(void) {
     static const ps5_input_handlers handlers = { rbx_phys_key, rbx_phys_mouse_move, rbx_phys_mouse_button,
                                                  rbx_phys_mouse_wheel };
     rbx_mouse_lock = rbx_is_mouse_locked();
+    rbx_capture_sync(rbx_mouse_lock);
     ps5_input_poll(&handlers);
     rbx_key_tick();
     rbx_seed_tick();
@@ -811,20 +828,15 @@ static void dpad_tick(int64_t t) {
 
 static void ga_km_finger(int id, int down, float x, float y);
 static void rbx_remote_tick(void); // (below: RemoteInput)
-static void cursor_tick(void) {
-    if (rbx_in_touch_fn) rbx_remote_tick();
-    if (rbx_in_touch_fn) rbx_gp_tick();
-    if (!settings.cursor || rbx_gp_mode) {
-        droid_cursor_shown = 0;
-        return;
-    }
-    const int64_t t = now_ms_i();
-    // The engine has the mouse (the camera while a button is held, or Shift Lock): the host's
-    // arrow is hidden and must not glide with the stick, and the pointer it hands over must stay
-    // at the centre. Before, a stick still leaning, or the arrow's old spot, was sent as an
-    // absolute position and the cursor jumped across the screen (Issue #6).
+// The engine has the mouse (the camera while a button is held, or Shift Lock): both cursors are
+// hidden and kept at the centre, and the pointer handed over stays there. Before, a stick still
+// leaning, or the arrow's old spot, was sent as an absolute position and the cursor jumped
+// across the screen (Issue #6). This runs in Gamepad Mode too (Issue #11): the camera there
+// captures the mouse as well, and leaving the pointer at its old spot made the camera jump
+// when a button was pressed.
+static void rbx_capture_sync(int captured) {
     static int was_captured;
-    const int captured = rbx_mouse_captured();
+    const int64_t t = now_ms_i();
     if (captured) {
         cursor_sx = cursor_sy = 0;
         glide_start_ms = -1;
@@ -834,14 +846,25 @@ static void cursor_tick(void) {
         cursor_used_ms = t;
         droid_cursor_shown = 0;
         was_captured = 1;
-    } else {
-        if (was_captured) { // the camera let go: the arrow starts where the engine's pointer was left
-            was_captured = 0;
-            droid_cursor_x = SCREEN_W * 0.5f, droid_cursor_y = SCREEN_H * 0.5f;
-            rbx_mx = droid_cursor_x, rbx_my = droid_cursor_y;
-            if (rbx_phys_x >= 0) rbx_phys_x = droid_cursor_x, rbx_phys_y = droid_cursor_y;
-            cursor_used_ms = t;
-        }
+    } else if (was_captured) { // the camera let go: the arrow starts where the engine's pointer was left
+        was_captured = 0;
+        droid_cursor_x = SCREEN_W * 0.5f, droid_cursor_y = SCREEN_H * 0.5f;
+        rbx_mx = droid_cursor_x, rbx_my = droid_cursor_y;
+        if (rbx_phys_x >= 0) rbx_phys_x = droid_cursor_x, rbx_phys_y = droid_cursor_y;
+        cursor_used_ms = t;
+    }
+}
+static void cursor_tick(void) {
+    if (rbx_in_touch_fn) rbx_remote_tick();
+    if (rbx_in_touch_fn) rbx_gp_tick();
+    const int64_t t = now_ms_i();
+    const int captured = rbx_mouse_captured();
+    rbx_capture_sync(captured);
+    if (!settings.cursor || rbx_gp_mode) {
+        droid_cursor_shown = 0;
+        return;
+    }
+    {
         double dt = cursor_last_ms ? (t - cursor_last_ms) / 1000.0 : 0;
         if (dt > 0.05) dt = 0.05;
         cursor_last_ms = t;
@@ -870,7 +893,11 @@ static void cursor_tick(void) {
             rbx_mx = droid_cursor_x, rbx_my = droid_cursor_y;
         }
     }
-    droid_cursor_shown = !captured && cursor_used_ms && t - cursor_used_ms < 3000;
+    // The host arrow is for the stick's virtual cursor only: while the physical mouse is driving
+    // Roblox's own cursor, drawing a second (faster) arrow at the same spot is the double cursor
+    // and makes the lag of the one that aims obvious (Issue #11).
+    const int phys_active = rbx_phys_used_ms && t - rbx_phys_used_ms < 3000;
+    droid_cursor_shown = !captured && !phys_active && cursor_used_ms && t - cursor_used_ms < 3000;
 }
 static int ga_r2, ga_click, ga_cross; // what holds the cursor's finger: R2, the touchpad's click, Cross
 static void ga_cursor_hold(void) {

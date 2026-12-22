@@ -59,11 +59,19 @@ clicking the Roblox menus all work beside the DualSense.
   path in place, and a keyboard plugged in later is picked up.
 - **Mouse:** movement, left / right / middle buttons, and the wheel. The engine drives pointer
   lock itself: in a game, holding the right button turns the camera, and when Roblox captures the
-  mouse (first-person or Shift Lock) the mouse looks around, the host's cursor is hidden and its
-  pointer stays at the centre (Issue #6).
+  mouse (first-person or Shift Lock) both cursors are hidden and kept at the centre while raw
+  relative movement turns the camera, in Gamepad Mode as well as Mouse Cursor Mode (Issues #6,
+  #11). Roblox draws and aims with its own cursor from the pointer the host hands it, so the host
+  arrow is only drawn for the stick's virtual cursor and disappears while the physical mouse is
+  driving Roblox's cursor (Issue #11: no second, faster cursor hiding the one that aims and
+  clicks). The pointer position and delta stay consistent at the screen edge.
 - **Hot-plug:** the console's devices are re-scanned every 2 s, so a USB or Bluetooth keyboard or
   mouse connected after the app started is picked up, and one that stops answering is reopened
-  when it comes back.
+  when it comes back. Composite keyboard / mouse receivers (hybrid 2.4 GHz dongles that expose
+  both HID collections) are opened on the keyboard and mouse streams independently and
+  deduplicated per stream, so a receiver's keyboard interface does not hide its mouse (Issue
+  #11, secondary note). If a receiver's mouse is not exposed by the console's mouse module at
+  all, it can only appear as a keyboard to the app.
 - **Pad:** the pad starts as the mouse cursor (either stick moves it, Cross clicks, the touchpad
   click switches modes). Pressing any other button switches to the gamepad: left stick moves and
   D-pad selects in menus, right stick turns the camera, and L2 / R2 are the triggers. Roblox
